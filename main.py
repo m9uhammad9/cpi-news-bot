@@ -21,11 +21,11 @@ from dotenv import load_dotenv
 from google import genai
 
 load_dotenv()
-BOT_TOKEN = os.getenv("BOT_TOKEN", "9159356064:AAEVXETmMRvV0BkWjq9rUJoqjDgma1RODuY")
+BOT_TOKEN = os.getenv("BOT_TOKEN", "9159356064:AAEVXETmMRvV0BkWjq9rUJoqjDgma1RODuY").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "my_tv_secret_2026")
+WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "my_tv_secret_2026").strip()
 PORT = int(os.getenv("PORT", "8080"))
-DB_NAME = "cpi_xauusd.db"
+DB_NAME = os.getenv("DB_PATH", "cpi_xauusd.db")
 
 NEWS_TYPES = [
     ("CPI", "📊 CPI (Infilyatsiya)"),
@@ -40,11 +40,29 @@ bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
 
-def clean_for_html(text: str) -> str:
-    # Markdown yulduzchalar va boshqa maxsus belgilarni xavfsiz HTML ga o'tkazish
-    text = re.sub(r"\*\*(.*?)\*\*", r"\1", text)
-    text = text.replace("*", "").replace("#", "")
-    return html.escape(text)
+def to_safe_html(text: str) -> str:
+    cleaned = re.sub(r"\*\*(.*?)\*\*", r"\1", text)
+    cleaned = cleaned.replace("*", "").replace("#", "").replace("`", "")
+    return html.escape(cleaned)
+
+
+async def send_safe_html(target_message: Message, text: str, reply_markup=None):
+    # Telegram xabar uzunligi 4096 belgidan oshmasligi uchun bo'lib yuborish
+    chunk_size = 3800
+    for i in range(0, len(text), chunk_size):
+        part = text[i : i + chunk_size]
+        try:
+            await target_message.answer(
+                part,
+                parse_mode="HTML",
+                reply_markup=reply_markup if i == 0 else None,
+            )
+        except Exception:
+            plain = re.sub(r"<[^>]+>", "", part)
+            await target_message.answer(
+                plain,
+                reply_markup=reply_markup if i == 0 else None,
+            )
 
 
 async def init_db():
@@ -140,7 +158,7 @@ def _ai_client():
 async def _run_gemini(prompt: str) -> str:
     client = _ai_client()
     if not client:
-        return "⚠️ Railway Variables bo‘limiga GEMINI_API_KEY qo‘shilmagan yoki bo‘sh."
+        return "⚠️ Railway Variables bo‘limiga to‘liq <code>GEMINI_API_KEY</code> qo‘shilmagan."
     try:
         resp = await asyncio.to_thread(
             client.models.generate_content,
@@ -149,10 +167,10 @@ async def _run_gemini(prompt: str) -> str:
         )
         raw = (resp.text or "").strip()
         if not raw:
-            return "⚠️ Gemini bo‘sh javob qaytardi. Qayta urinib ko‘ring."
-        return clean_for_html(raw)
+            return "⚠️ AI bo‘sh javob qaytardi. Qayta urinib ko‘ring."
+        return to_safe_html(raw)
     except Exception as e:
-        return f"⚠️ AI javobida xatolik: {html.escape(str(e))}"
+        return f"⚠️ AI so‘rovida xatolik: {html.escape(str(e))}"
 
 
 async def forecast_event(news_code: str, rows: list[dict]) -> str:
@@ -228,13 +246,13 @@ def years_kb(code: str) -> InlineKeyboardMarkup:
 @dp.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext):
     await state.clear()
-    await message.answer(
+    await send_safe_html(
+        message,
         "Assalomu alaykum! <b>XAU/USD CPI & Makro Tarix Bot</b>iga xush kelibsiz.\n\n"
         "• Menyudan <b>CPI</b> yoki boshqa yangilikni tanlang — <b>necha yillik tarixni</b> ko‘rishni so‘rayman.\n"
         "• TradingView alert kelganda natijalar avtomatik bazaga tushadi.\n"
         "• Test yozuv qo‘shish uchun: <code>/addtest</code>\n"
         "• <b>🔮 Yangilik Taxmini (AI)</b> ni bosing yoki istalgan savol yozing.",
-        parse_mode="HTML",
         reply_markup=main_menu,
     )
 
@@ -253,9 +271,9 @@ async def cmd_addtest(message: Message):
         extra_info="Test yozuv",
         created_at=now.strftime("%Y-%m-%d %H:%M"),
     )
-    await message.answer(
-        "✅ <b>CPI</b> uchun 1 ta test yozuv bazaga qo‘shildi. Endi menyudan <b>📊 CPI (Infilyatsiya)</b> ni bosib tekshiring.",
-        parse_mode="HTML",
+    await send_safe_html(
+        message,
+        "✅ <b>CPI</b> uchun 1 ta test yozuv qo‘shildi. Endi menyudan <b>📊 CPI (Infilyatsiya)</b> ni bosib tekshiring.",
     )
 
 
@@ -263,9 +281,9 @@ async def cmd_addtest(message: Message):
 async def choose_news(message: Message):
     code_map = {label: code for code, label in NEWS_TYPES}
     code = code_map[message.text]
-    await message.answer(
+    await send_safe_html(
+        message,
         f"<b>{html.escape(message.text)}</b> bo‘yicha <b>necha yillik tarixni</b> ko‘rmoqchisiz?",
-        parse_mode="HTML",
         reply_markup=years_kb(code),
     )
 
@@ -280,10 +298,10 @@ async def send_history(callback: CallbackQuery):
 
     if not rows:
         period_lbl = "barcha" if years_back is None else f"{years_back} yillik"
-        await callback.message.answer(
+        await send_safe_html(
+            callback.message,
             f"<b>{html.escape(code)}</b> ({period_lbl}) bo‘yicha hali bazada yozuv yo‘q.\n"
-            f"TradingView webhook yuboring yoki vaqtinchalik tekshirish uchun <code>/addtest</code> bosing.",
-            parse_mode="HTML",
+            f"TradingView webhook yuboring yoki tekshirish uchun <code>/addtest</code> bosing.",
         )
         return
 
@@ -310,7 +328,7 @@ async def send_history(callback: CallbackQuery):
             f"Yurish {html.escape(str(r['direction']))}: <b>{r['move_pts']:.2f} pt</b> | Otkat: <b>{r['otkat_pts']:.2f} pt</b>"
         )
 
-    await callback.message.answer(header + "\n".join(items), parse_mode="HTML")
+    await send_safe_html(callback.message, header + "\n".join(items))
 
 
 @dp.message(F.text == "🔮 Yangilik Taxmini (AI)")
@@ -330,7 +348,7 @@ async def forecast_menu(message: Message, state: FSMContext):
         ]
     )
     await state.set_state(ForecastState.waiting_code)
-    await message.answer("Qaysi yangilik bo‘yicha AI taxmin chiqaray?", reply_markup=kb)
+    await send_safe_html(message, "Qaysi yangilik bo‘yicha AI taxmin chiqaray?", reply_markup=kb)
 
 
 @dp.callback_query(F.data.startswith("fc:"), ForecastState.waiting_code)
@@ -341,7 +359,11 @@ async def forecast_result(callback: CallbackQuery, state: FSMContext):
     wait = await callback.message.answer(f"⏳ {html.escape(code)} bo‘yicha AI taxmin tayyorlanmoqda...")
     rows = await get_history(code, years_back=5, current_year=datetime.now().year)
     text = await forecast_event(code, rows)
-    await wait.edit_text(text, parse_mode="HTML")
+    try:
+        await wait.edit_text(text, parse_mode="HTML")
+    except Exception:
+        await wait.delete()
+        await send_safe_html(callback.message, text)
 
 
 @dp.message()
@@ -351,7 +373,15 @@ async def qa_handler(message: Message):
     wait = await message.answer("⏳ Javob tayyorlanmoqda...")
     rows = await get_history("CPI", years_back=3, current_year=datetime.now().year)
     ans = await ask_question(message.text.strip(), rows)
-    await wait.edit_text(ans, parse_mode="HTML")
+    try:
+        await wait.edit_text(ans, parse_mode="HTML")
+    except Exception:
+        await wait.delete()
+        await send_safe_html(message, ans)
+
+
+async def health_check(request: web.Request):
+    return web.json_response({"ok": True, "status": "running"})
 
 
 async def tv_webhook(request: web.Request):
@@ -389,6 +419,7 @@ async def tv_webhook(request: web.Request):
 
 async def start_web():
     app = web.Application()
+    app.router.add_get("/health", health_check)
     app.router.add_post("/webhook/tv", tv_webhook)
     runner = web.AppRunner(app)
     await runner.setup()
