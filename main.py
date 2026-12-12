@@ -26,6 +26,7 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "my_tv_secret_2026").strip()
 PORT = int(os.getenv("PORT", "8080"))
 DB_NAME = os.getenv("DB_PATH", "cpi_xauusd.db")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
 
 NEWS_TYPES = [
     ("CPI", "📊 CPI (Infilyatsiya)"),
@@ -161,7 +162,7 @@ async def _run_gemini(prompt: str) -> str:
     try:
         resp = await asyncio.to_thread(
             client.models.generate_content,
-            model="gemini-2.5-flash",
+            model=GEMINI_MODEL,
             contents=prompt,
         )
         raw = (resp.text or "").strip()
