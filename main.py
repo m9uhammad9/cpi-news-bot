@@ -121,10 +121,10 @@ async def add_event(
         await db.commit()
 
 
-async def get_history(news_code: str, years_back: int | None, current_year: int):
+async def get_history(news_code: str, f"{f"{f"{f"{years_back} yillik"} yillik"} yillik"} yillik": int | None, current_year: int):
     async with aiosqlite.connect(DB_NAME) as db:
         db.row_factory = aiosqlite.Row
-        if years_back is None:
+        if f"{f"{f"{f"{years_back} yillik"} yillik"} yillik"} yillik" is None:
             cursor = await db.execute(
                 """
                 SELECT * FROM cpi_events
@@ -135,7 +135,7 @@ async def get_history(news_code: str, years_back: int | None, current_year: int)
                 (news_code.upper(),),
             )
         else:
-            min_year = current_year - years_back + 1
+            min_year = current_year - f"{f"{f"{f"{years_back} yillik"} yillik"} yillik"} yillik" + 1
             cursor = await db.execute(
                 """
                 SELECT * FROM cpi_events
@@ -291,12 +291,12 @@ async def choose_news(message: Message):
 async def send_history(callback: CallbackQuery):
     _, code, yrs = callback.data.split(":")
     now_year = datetime.now().year
-    years_back = None if yrs == "all" else int(yrs)
-    rows = await get_history(code, years_back=years_back, current_year=now_year)
+    f"{f"{f"{f"{years_back} yillik"} yillik"} yillik"} yillik" = None if yrs == "all" else int(yrs)
+    rows = await get_history(code, f"{f"{f"{f"{years_back} yillik"} yillik"} yillik"} yillik"=f"{f"{f"{f"{years_back} yillik"} yillik"} yillik"} yillik", current_year=now_year)
     await callback.answer()
 
     if not rows:
-        period_lbl = "barcha" if years_back is None else f"{years_back} yillik"
+        period_lbl = "barcha" if f"{f"{f"{f"{years_back} yillik"} yillik"} yillik"} yillik" is None else f"{f"{f"{f"{f"{years_back} yillik"} yillik"} yillik"} yillik"} yillik"
         await send_safe_html(
             callback.message,
             f"<b>{html.escape(code)}</b> ({period_lbl}) bo‘yicha hali yozuv yo‘q. Tekshirish uchun <code>/addtest</code> bosing.",
@@ -310,7 +310,7 @@ async def send_history(callback: CallbackQuery):
     dn_cnt = len(rows) - up_cnt
     otkat_pct = (avg_otkat / avg_move * 100.0) if avg_move > 0 else 0.0
 
-    period_txt = "barcha tarix" if years_back is None else f"{years_back} yillik tarix"
+    period_txt = "barcha tarix" if f"{f"{f"{f"{years_back} yillik"} yillik"} yillik"} yillik" is None else f"{f"{f"{f"{f"{years_back} yillik"} yillik"} yillik"} yillik"} yillik tarix"
     header = (
         f"📜 <b>XAU/USD — {html.escape(code)} ({period_txt})</b>\n"
         f"• Holatlar: <b>{len(rows)} ta</b>\n"
@@ -355,7 +355,7 @@ async def forecast_result(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     await callback.answer()
     wait = await callback.message.answer(f"⏳ {html.escape(code)} bo‘yicha AI taxmin tayyorlanmoqda...")
-    rows = await get_history(code, years_back=5, current_year=datetime.now().year)
+    rows = await get_history(code, f"{f"{f"{f"{years_back} yillik"} yillik"} yillik"} yillik"=5, current_year=datetime.now().year)
     text = await forecast_event(code, rows)
     try:
         await wait.edit_text(text, parse_mode="HTML")
@@ -369,7 +369,7 @@ async def qa_handler(message: Message):
     if not message.text:
         return
     wait = await message.answer("⏳ Javob tayyorlanmoqda...")
-    rows = await get_history("CPI", years_back=3, current_year=datetime.now().year)
+    rows = await get_history("CPI", f"{f"{f"{f"{years_back} yillik"} yillik"} yillik"} yillik"=3, current_year=datetime.now().year)
     ans = await ask_question(message.text.strip(), rows)
     try:
         await wait.edit_text(ans, parse_mode="HTML")
