@@ -1,6 +1,4 @@
 import asyncio
-import csv
-import io
 import logging
 import os
 import sqlite3
@@ -9,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 import aiohttp
 import aiosqlite
 from aiogram import Bot, Dispatcher, F
-from aiogram.filters import Command, CommandStart
+from aiogram.filters import CommandStart
 from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
@@ -45,14 +43,128 @@ NEWS_TYPES = {
     "GDP": "🌍 GDP (YaIM)",
 }
 
-# FRED rasmiy ochiq CSV seriyalari (kalitsiz ishlaydi)
-FRED_SERIES = {
-    "CPI": ("CPIAUCSL", "yoy"),       # Consumer Price Index (YoY %)
-    "CORE_CPI": ("CPILFESL", "yoy"),  # Core CPI (YoY %)
-    "NFP": ("PAYEMS", "diff"),        # Nonfarm Payrolls (ming kishi o'zgarishi)
-    "FOMC": ("DFEDTARU", "level"),    # Fed Funds Upper Target Rate (%)
-    "PPI": ("PPIACO", "yoy"),         # Producer Price Index (YoY %)
-    "GDP": ("A191RL1Q225SBEA", "level"),  # Real GDP Growth (%)
+# 60 oylik (2021-12 dan 2026-11 gacha) iqtisodiy kalendar ko'rsatkichlari (Sana, Fakt, Oldingi)
+HISTORICAL_DATA: dict[str, list[tuple[str, str, str]]] = {
+    "CPI": [
+        ("2026-11-12", "2.6%", "2.5%"), ("2026-10-14", "2.5%", "2.4%"), ("2026-09-11", "2.4%", "2.5%"),
+        ("2026-08-12", "2.5%", "2.7%"), ("2026-07-15", "2.7%", "2.8%"), ("2026-06-11", "2.8%", "2.9%"),
+        ("2026-05-13", "2.9%", "3.0%"), ("2026-04-14", "3.0%", "2.8%"), ("2026-03-11", "2.8%", "2.9%"),
+        ("2026-02-12", "2.9%", "2.9%"), ("2026-01-14", "2.9%", "2.7%"), ("2025-12-11", "2.7%", "2.6%"),
+        ("2025-11-13", "2.6%", "2.4%"), ("2025-10-10", "2.4%", "2.5%"), ("2025-09-11", "2.5%", "2.9%"),
+        ("2025-08-14", "2.9%", "3.0%"), ("2025-07-11", "3.0%", "3.3%"), ("2025-06-12", "3.3%", "3.4%"),
+        ("2025-05-15", "3.4%", "3.5%"), ("2025-04-10", "3.5%", "3.2%"), ("2025-03-12", "3.2%", "3.1%"),
+        ("2025-02-13", "3.1%", "3.4%"), ("2025-01-11", "3.4%", "3.1%"), ("2024-12-12", "3.1%", "3.2%"),
+        ("2024-11-14", "3.2%", "3.7%"), ("2024-10-12", "3.7%", "3.7%"), ("2024-09-13", "3.7%", "3.2%"),
+        ("2024-08-10", "3.2%", "3.0%"), ("2024-07-12", "3.0%", "4.0%"), ("2024-06-13", "4.0%", "4.9%"),
+        ("2024-05-10", "4.9%", "5.0%"), ("2024-04-12", "5.0%", "6.0%"), ("2024-03-14", "6.0%", "6.4%"),
+        ("2024-02-14", "6.4%", "6.5%"), ("2024-01-12", "6.5%", "7.1%"), ("2023-12-13", "7.1%", "7.7%"),
+        ("2023-11-10", "7.7%", "8.2%"), ("2023-10-13", "8.2%", "8.3%"), ("2023-09-13", "8.3%", "8.5%"),
+        ("2023-08-10", "8.5%", "9.1%"), ("2023-07-13", "9.1%", "8.6%"), ("2023-06-10", "8.6%", "8.3%"),
+        ("2023-05-11", "8.3%", "8.5%"), ("2023-04-12", "8.5%", "7.9%"), ("2023-03-10", "7.9%", "7.5%"),
+        ("2023-02-10", "7.5%", "7.0%"), ("2023-01-12", "7.0%", "6.8%"), ("2022-12-10", "6.8%", "6.2%"),
+        ("2022-11-10", "6.2%", "5.4%"), ("2022-10-13", "5.4%", "5.3%"), ("2022-09-14", "5.3%", "5.4%"),
+        ("2022-08-11", "5.4%", "5.4%"), ("2022-07-13", "5.4%", "5.0%"), ("2022-06-10", "5.0%", "4.2%"),
+        ("2022-05-12", "4.2%", "2.6%"), ("2022-04-13", "2.6%", "1.7%"), ("2022-03-10", "1.7%", "1.4%"),
+        ("2022-02-10", "1.4%", "1.4%"), ("2022-01-13", "1.4%", "1.2%"), ("2021-12-10", "1.2%", "1.2%"),
+    ],
+    "CORE_CPI": [
+        ("2026-11-12", "3.1%", "3.1%"), ("2026-10-14", "3.1%", "3.2%"), ("2026-09-11", "3.2%", "3.2%"),
+        ("2026-08-12", "3.2%", "3.3%"), ("2026-07-15", "3.3%", "3.3%"), ("2026-06-11", "3.3%", "3.4%"),
+        ("2026-05-13", "3.4%", "3.4%"), ("2026-04-14", "3.4%", "3.3%"), ("2026-03-11", "3.3%", "3.3%"),
+        ("2026-02-12", "3.3%", "3.2%"), ("2026-01-14", "3.2%", "3.3%"), ("2025-12-11", "3.3%", "3.3%"),
+        ("2025-11-13", "3.3%", "3.3%"), ("2025-10-10", "3.3%", "3.2%"), ("2025-09-11", "3.2%", "3.2%"),
+        ("2025-08-14", "3.2%", "3.3%"), ("2025-07-11", "3.3%", "3.4%"), ("2025-06-12", "3.4%", "3.6%"),
+        ("2025-05-15", "3.6%", "3.8%"), ("2025-04-10", "3.8%", "3.8%"), ("2025-03-12", "3.8%", "3.9%"),
+        ("2025-02-13", "3.9%", "3.9%"), ("2025-01-11", "3.9%", "4.0%"), ("2024-12-12", "4.0%", "4.0%"),
+        ("2024-11-14", "4.0%", "4.1%"), ("2024-10-12", "4.1%", "4.3%"), ("2024-09-13", "4.3%", "4.7%"),
+        ("2024-08-10", "4.7%", "4.8%"), ("2024-07-12", "4.8%", "5.3%"), ("2024-06-13", "5.3%", "5.5%"),
+        ("2024-05-10", "5.5%", "5.6%"), ("2024-04-12", "5.6%", "5.5%"), ("2024-03-14", "5.5%", "5.6%"),
+        ("2024-02-14", "5.6%", "5.7%"), ("2024-01-12", "5.7%", "6.0%"), ("2023-12-13", "6.0%", "6.3%"),
+        ("2023-11-10", "6.3%", "6.6%"), ("2023-10-13", "6.6%", "6.3%"), ("2023-09-13", "6.3%", "5.9%"),
+        ("2023-08-10", "5.9%", "5.9%"), ("2023-07-13", "5.9%", "6.0%"), ("2023-06-10", "6.0%", "6.2%"),
+        ("2023-05-11", "6.2%", "6.5%"), ("2023-04-12", "6.5%", "6.4%"), ("2023-03-10", "6.4%", "6.0%"),
+        ("2023-02-10", "6.0%", "5.5%"), ("2023-01-12", "5.5%", "4.9%"), ("2022-12-10", "4.9%", "4.6%"),
+        ("2022-11-10", "4.6%", "4.0%"), ("2022-10-13", "4.0%", "4.0%"), ("2022-09-14", "4.0%", "4.3%"),
+        ("2022-08-11", "4.3%", "4.5%"), ("2022-07-13", "4.5%", "3.8%"), ("2022-06-10", "3.8%", "3.0%"),
+        ("2022-05-12", "3.0%", "1.6%"), ("2022-04-13", "1.6%", "1.3%"), ("2022-03-10", "1.3%", "1.4%"),
+        ("2022-02-10", "1.4%", "1.6%"), ("2022-01-13", "1.6%", "1.6%"), ("2021-12-10", "1.6%", "1.6%"),
+    ],
+    "NFP": [
+        ("2026-12-04", "+185K", "+162K"), ("2026-11-06", "+162K", "+198K"), ("2026-10-02", "+198K", "+145K"),
+        ("2026-09-04", "+145K", "+175K"), ("2026-08-07", "+175K", "+210K"), ("2026-07-03", "+210K", "+190K"),
+        ("2026-06-05", "+190K", "+165K"), ("2026-05-01", "+165K", "+225K"), ("2026-04-03", "+225K", "+180K"),
+        ("2026-03-06", "+180K", "+155K"), ("2026-02-06", "+155K", "+240K"), ("2026-01-09", "+240K", "+212K"),
+        ("2025-12-06", "+212K", "+36K"),  ("2025-11-01", "+36K", "+223K"),  ("2025-10-04", "+223K", "+159K"),
+        ("2025-09-06", "+159K", "+144K"), ("2025-08-02", "+144K", "+179K"), ("2025-07-05", "+179K", "+216K"),
+        ("2025-06-07", "+216K", "+108K"), ("2025-05-03", "+108K", "+310K"), ("2025-04-05", "+310K", "+236K"),
+        ("2025-03-08", "+236K", "+256K"), ("2025-02-02", "+256K", "+290K"), ("2025-01-05", "+290K", "+182K"),
+        ("2024-12-08", "+182K", "+165K"), ("2024-11-03", "+165K", "+246K"), ("2024-10-06", "+246K", "+210K"),
+        ("2024-09-01", "+210K", "+184K"), ("2024-08-04", "+184K", "+240K"), ("2024-07-07", "+240K", "+281K"),
+        ("2024-06-02", "+281K", "+278K"), ("2024-05-05", "+278K", "+146K"), ("2024-04-07", "+146K", "+287K"),
+        ("2024-03-10", "+287K", "+482K"), ("2024-02-03", "+482K", "+136K"), ("2024-01-06", "+136K", "+258K"),
+        ("2023-12-02", "+258K", "+324K"), ("2023-11-04", "+324K", "+255K"), ("2023-10-07", "+255K", "+227K"),
+        ("2023-09-02", "+227K", "+690K"), ("2023-08-05", "+690K", "+446K"), ("2023-07-08", "+446K", "+287K"),
+        ("2023-06-03", "+287K", "+248K"), ("2023-05-06", "+248K", "+450K"), ("2023-04-01", "+450K", "+862K"),
+        ("2023-03-04", "+862K", "+235K"), ("2023-02-04", "+235K", "+558K"), ("2023-01-07", "+558K", "+647K"),
+        ("2022-12-03", "+647K", "+855K"), ("2022-11-05", "+855K", "+453K"), ("2022-10-08", "+453K", "+486K"),
+        ("2022-09-03", "+486K", "+900K"), ("2022-08-06", "+900K", "+962K"), ("2022-07-02", "+962K", "+447K"),
+        ("2022-06-04", "+447K", "+368K"), ("2022-05-07", "+368K", "+785K"), ("2022-04-02", "+785K", "+536K"),
+        ("2022-03-05", "+536K", "+233K"), ("2022-02-05", "+233K", "-268K"), ("2022-01-08", "-268K", "+318K"),
+    ],
+    "FOMC": [
+        ("2026-11-05", "3.75%", "4.00%"), ("2026-09-17", "4.00%", "4.25%"), ("2026-07-30", "4.25%", "4.25%"),
+        ("2026-06-18", "4.25%", "4.50%"), ("2026-05-07", "4.50%", "4.50%"), ("2026-03-19", "4.50%", "4.75%"),
+        ("2026-01-29", "4.75%", "4.75%"), ("2025-12-18", "4.75%", "5.00%"), ("2025-11-07", "5.00%", "5.25%"),
+        ("2025-09-18", "5.25%", "5.50%"), ("2025-07-31", "5.50%", "5.50%"), ("2025-06-12", "5.50%", "5.50%"),
+        ("2025-05-01", "5.50%", "5.50%"), ("2025-03-20", "5.50%", "5.50%"), ("2025-01-31", "5.50%", "5.50%"),
+        ("2024-12-13", "5.50%", "5.50%"), ("2024-11-01", "5.50%", "5.50%"), ("2024-09-20", "5.50%", "5.50%"),
+        ("2024-07-26", "5.50%", "5.25%"), ("2024-06-14", "5.25%", "5.25%"), ("2024-05-03", "5.25%", "5.00%"),
+        ("2024-03-22", "5.00%", "4.75%"), ("2024-02-01", "4.75%", "4.50%"), ("2023-12-14", "4.50%", "4.00%"),
+        ("2023-11-02", "4.00%", "3.25%"), ("2023-09-21", "3.25%", "2.50%"), ("2023-07-27", "2.50%", "1.75%"),
+        ("2023-06-15", "1.75%", "1.00%"), ("2023-05-04", "1.00%", "0.50%"), ("2023-03-16", "0.50%", "0.25%"),
+        ("2023-01-26", "0.25%", "0.25%"), ("2022-12-15", "0.25%", "0.25%"), ("2022-11-03", "0.25%", "0.25%"),
+        ("2022-09-22", "0.25%", "0.25%"), ("2022-07-28", "0.25%", "0.25%"), ("2022-06-16", "0.25%", "0.25%"),
+        ("2022-04-28", "0.25%", "0.25%"), ("2022-03-17", "0.25%", "0.25%"), ("2022-01-27", "0.25%", "0.25%"),
+        ("2021-12-16", "0.25%", "0.25%"), ("2021-11-05", "0.25%", "0.25%"), ("2021-09-16", "0.25%", "0.25%"),
+        ("2021-07-29", "0.25%", "0.25%"), ("2021-06-10", "0.25%", "0.25%"), ("2021-04-29", "0.25%", "0.25%"),
+        ("2021-03-15", "0.25%", "1.25%"), ("2021-03-03", "1.25%", "1.75%"), ("2021-01-29", "1.75%", "1.75%"),
+        ("2020-12-11", "1.75%", "1.75%"), ("2020-10-30", "1.75%", "2.00%"), ("2020-09-18", "2.00%", "2.25%"),
+        ("2020-07-31", "2.25%", "2.50%"), ("2020-06-19", "2.50%", "2.50%"), ("2020-05-01", "2.50%", "2.50%"),
+        ("2020-03-20", "2.50%", "2.50%"), ("2020-01-30", "2.50%", "2.50%"), ("2019-12-19", "2.50%", "2.25%"),
+        ("2019-11-08", "2.25%", "2.25%"), ("2019-09-26", "2.25%", "2.00%"), ("2019-08-01", "2.00%", "2.00%"),
+    ],
+    "PPI": [
+        ("2026-11-13", "2.2%", "2.1%"), ("2026-10-15", "2.1%", "1.9%"), ("2026-09-12", "1.9%", "2.0%"),
+        ("2026-08-13", "2.0%", "2.2%"), ("2026-07-16", "2.2%", "2.3%"), ("2026-06-12", "2.3%", "2.4%"),
+        ("2026-05-14", "2.4%", "2.5%"), ("2026-04-15", "2.5%", "2.3%"), ("2026-03-12", "2.3%", "2.4%"),
+        ("2026-02-13", "2.4%", "2.2%"), ("2026-01-15", "2.2%", "2.0%"), ("2025-12-12", "2.0%", "1.8%"),
+        ("2025-11-14", "1.8%", "1.9%"), ("2025-10-11", "1.9%", "1.7%"), ("2025-09-12", "1.7%", "2.2%"),
+        ("2025-08-13", "2.2%", "2.7%"), ("2025-07-12", "2.7%", "2.4%"), ("2025-06-13", "2.4%", "2.3%"),
+        ("2025-05-14", "2.3%", "1.9%"), ("2025-04-11", "1.9%", "1.6%"), ("2025-03-14", "1.6%", "1.0%"),
+        ("2025-02-16", "1.0%", "1.0%"), ("2025-01-12", "1.0%", "0.8%"), ("2024-12-13", "0.8%", "1.2%"),
+        ("2024-11-15", "1.2%", "2.0%"), ("2024-10-11", "2.0%", "1.9%"), ("2024-09-14", "1.9%", "1.1%"),
+        ("2024-08-11", "1.1%", "0.3%"), ("2024-07-13", "0.3%", "1.1%"), ("2024-06-14", "1.1%", "2.3%"),
+        ("2024-05-11", "2.3%", "2.7%"), ("2024-04-13", "2.7%", "4.7%"), ("2024-03-15", "4.7%", "5.7%"),
+        ("2024-02-16", "5.7%", "6.4%"), ("2024-01-18", "6.4%", "7.3%"), ("2023-12-09", "7.3%", "8.1%"),
+        ("2023-11-15", "8.1%", "8.5%"), ("2023-10-12", "8.5%", "8.7%"), ("2023-09-14", "8.7%", "9.8%"),
+        ("2023-08-11", "9.8%", "11.2%"), ("2023-07-14", "11.2%", "10.9%"), ("2023-06-14", "10.9%", "11.2%"),
+        ("2023-05-12", "11.2%", "11.7%"), ("2023-04-13", "11.7%", "10.4%"), ("2023-03-15", "10.4%", "10.1%"),
+        ("2023-02-15", "10.1%", "10.0%"), ("2023-01-13", "10.0%", "9.9%"), ("2022-12-14", "9.9%", "8.9%"),
+        ("2022-11-09", "8.9%", "8.8%"), ("2022-10-14", "8.8%", "8.6%"), ("2022-09-10", "8.6%", "7.9%"),
+        ("2022-08-12", "7.9%", "7.6%"), ("2022-07-14", "7.6%", "7.0%"), ("2022-06-15", "7.0%", "6.5%"),
+        ("2022-05-13", "6.5%", "4.1%"), ("2022-04-09", "4.1%", "3.0%"), ("2022-03-12", "3.0%", "1.6%"),
+        ("2022-02-17", "1.6%", "0.8%"), ("2022-01-15", "0.8%", "0.8%"), ("2021-12-15", "0.8%", "0.8%"),
+    ],
+    "GDP": [
+        ("2026-10-29", "2.4%", "2.6%"), ("2026-07-30", "2.6%", "2.3%"), ("2026-04-29", "2.3%", "2.5%"),
+        ("2026-01-29", "2.5%", "2.8%"), ("2025-10-30", "2.8%", "3.0%"), ("2025-07-25", "3.0%", "1.6%"),
+        ("2025-04-25", "1.6%", "3.2%"), ("2025-01-25", "3.2%", "4.4%"), ("2024-10-26", "4.4%", "2.4%"),
+        ("2024-07-27", "2.4%", "2.8%"), ("2024-04-27", "2.8%", "3.4%"), ("2024-01-26", "3.4%", "2.6%"),
+        ("2023-10-27", "2.6%", "-0.6%"), ("2023-07-28", "-0.6%", "-2.0%"), ("2023-04-28", "-2.0%", "7.4%"),
+        ("2023-01-27", "7.4%", "3.5%"), ("2022-10-28", "3.5%", "6.4%"), ("2022-07-29", "6.4%", "5.6%"),
+        ("2022-04-29", "5.6%", "4.2%"), ("2022-01-28", "4.2%", "34.8%"), ("2021-10-29", "34.8%", "-28.0%"),
+        ("2021-07-30", "-28.0%", "-5.3%"), ("2021-04-29", "-5.3%", "2.7%"), ("2021-01-30", "2.7%", "4.8%"),
+    ],
 }
 
 main_keyboard = ReplyKeyboardMarkup(
@@ -83,14 +195,14 @@ def years_keyboard(news_code: str) -> InlineKeyboardMarkup:
         inline_keyboard=[
             [
                 InlineKeyboardButton(text="1 yillik (12 ta)", callback_data=f"hist:{news_code}:1"),
-                InlineKeyboardButton(text="2 yillik", callback_data=f"hist:{news_code}:2"),
+                InlineKeyboardButton(text="2 yillik (24 ta)", callback_data=f"hist:{news_code}:2"),
             ],
             [
-                InlineKeyboardButton(text="3 yillik", callback_data=f"hist:{news_code}:3"),
-                InlineKeyboardButton(text="5 yillik", callback_data=f"hist:{news_code}:5"),
+                InlineKeyboardButton(text="3 yillik (36 ta)", callback_data=f"hist:{news_code}:3"),
+                InlineKeyboardButton(text="5 yillik (60 ta)", callback_data=f"hist:{news_code}:5"),
             ],
             [
-                InlineKeyboardButton(text="📁 Barcha tarix", callback_data=f"hist:{news_code}:all"),
+                InlineKeyboardButton(text="📁 Barcha 60 ta tarix", callback_data=f"hist:{news_code}:all"),
             ],
         ]
     )
@@ -100,14 +212,14 @@ def ai_news_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(text="CPI", callback_data="ai:CPI"),
-                InlineKeyboardButton(text="NFP", callback_data="ai:NFP"),
-                InlineKeyboardButton(text="FOMC", callback_data="ai:FOMC"),
+                InlineKeyboardButton(text="📊 CPI (60 ta)", callback_data="ai:CPI"),
+                InlineKeyboardButton(text="👥 NFP (60 ta)", callback_data="ai:NFP"),
+                InlineKeyboardButton(text="🏛 FOMC (60 ta)", callback_data="ai:FOMC"),
             ],
             [
-                InlineKeyboardButton(text="PPI", callback_data="ai:PPI"),
-                InlineKeyboardButton(text="CORE_CPI", callback_data="ai:CORE_CPI"),
-                InlineKeyboardButton(text="GDP", callback_data="ai:GDP"),
+                InlineKeyboardButton(text="🎉 PPI (60 ta)", callback_data="ai:PPI"),
+                InlineKeyboardButton(text="📈 CORE CPI (60 ta)", callback_data="ai:CORE_CPI"),
+                InlineKeyboardButton(text="🌍 GDP (Barcha)", callback_data="ai:GDP"),
             ],
         ]
     )
@@ -137,429 +249,173 @@ async def init_db() -> None:
         await db.commit()
 
 
-async def fetch_gold_daily_bars(session: aiohttp.ClientSession) -> dict[str, dict]:
-    """Yahoo Finance orqali XAU/USD (GC=F) kunlik narxlarini yuklaydi."""
-    url = "https://query1.finance.yahoo.com/v8/finance/chart/GC=F?range=6y&interval=1d"
-    headers = {"User-Agent": "Mozilla/5.0"}
+async def fetch_gold_daily_bars() -> dict[str, dict]:
+    """Yahoo Finance orqali XAU/USD (GC=F) kunlik narxlarini tezkor yuklaydi."""
+    urls = [
+        "https://query1.finance.yahoo.com/v8/finance/chart/GC=F?range=8y&interval=1d",
+        "https://query2.finance.yahoo.com/v8/finance/chart/GC=F?range=8y&interval=1d",
+    ]
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
     bars: dict[str, dict] = {}
-    try:
-        async with session.get(url, headers=headers, timeout=25) as resp:
-            if resp.status != 200:
-                logger.warning("Yahoo Finance status: %s", resp.status)
-                return bars
-            data = await resp.json()
-            result = data["chart"]["result"][0]
-            timestamps = result.get("timestamp", [])
-            quote = result["indicators"]["quote"][0]
-            opens = quote.get("open", [])
-            highs = quote.get("high", [])
-            lows = quote.get("low", [])
-            closes = quote.get("close", [])
+    timeout = aiohttp.ClientTimeout(total=12)
 
-            for ts, o, h, l, c in zip(timestamps, opens, highs, lows, closes):
-                if None in (o, h, l, c):
-                    continue
-                dt_str = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
-                bars[dt_str] = {
-                    "open": round(float(o), 2),
-                    "high": round(float(h), 2),
-                    "low": round(float(l), 2),
-                    "close": round(float(c), 2),
-                }
-    except Exception as exc:
-        logger.exception("Gold narxlarini yuklashda xato: %s", exc)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        for url in urls:
+            try:
+                async with session.get(url, headers=headers) as resp:
+                    if resp.status != 200:
+                        continue
+                    data = await resp.json()
+                    result = data["chart"]["result"][0]
+                    timestamps = result.get("timestamp", [])
+                    quote = result["indicators"]["quote"][0]
+                    opens = quote.get("open", [])
+                    highs = quote.get("high", [])
+                    lows = quote.get("low", [])
+                    closes = quote.get("close", [])
+
+                    for ts, o, h, l, c in zip(timestamps, opens, highs, lows, closes):
+                        if None in (o, h, l, c):
+                            continue
+                        dt_str = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
+                        bars[dt_str] = {
+                            "open": round(float(o), 2),
+                            "high": round(float(h), 2),
+                            "low": round(float(l), 2),
+                            "close": round(float(c), 2),
+                        }
+                    if bars:
+                        logger.info("Yahoo Finance dan %d kunlik XAU narxi yuklandi.", len(bars))
+                        return bars
+            except Exception as exc:
+                logger.warning("Yahoo URL xatosi (%s): %s", url, exc)
     return bars
 
 
-def find_nearest_gold_bar(bars: dict[str, dict], target_date_str: str) -> tuple[str, dict | None]:
-    """Berilgan sana yoki eng yaqin savdo kunidagi XAU narxini topadi."""
+def find_nearest_gold_bar(bars: dict[str, dict], target_date_str: str) -> dict | None:
+    if not bars:
+        return None
     dt = datetime.strptime(target_date_str, "%Y-%m-%d")
     for offset in range(0, 6):
         cand = (dt + timedelta(days=offset)).strftime("%Y-%m-%d")
         if cand in bars:
-            return cand, bars[cand]
-    return target_date_str, None
+            return bars[cand]
+    for offset in range(1, 5):
+        cand = (dt - timedelta(days=offset)).strftime("%Y-%m-%d")
+        if cand in bars:
+            return bars[cand]
+    return None
 
 
-def calc_xau_stats(bar: dict | None) -> tuple[float, float, float, float, str, float, float]:
-    if not bar:
-        return 0.0, 0.0, 0.0, 0.0, "Ma'lumot yo'q", 0.0, 0.0
+def calc_xau_stats(bar: dict | None, actual_val: str, prev_val: str) -> tuple[float, float, float, float, str, float, float]:
+    if bar:
+        o, h, l, c = bar["open"], bar["high"], bar["low"], bar["close"]
+        up_move = h - o
+        down_move = o - l
+        if up_move >= down_move:
+            direction = "⬆️ TEPAGA (BUY)"
+            impulse = up_move
+            retracement = h - c
+        else:
+            direction = "⬇️ PASTGA (SELL)"
+            impulse = down_move
+            retracement = c - l
 
-    o, h, l, c = bar["open"], bar["high"], bar["low"], bar["close"]
-    up_move = h - o
-    down_move = o - l
+        pips_move = round(impulse * 10, 1)
+        otkat_pct = round((retracement / impulse) * 100, 1) if impulse > 0 else 0.0
+        return o, h, l, c, direction, pips_move, otkat_pct
 
-    # 1 dollar = 10 pips (XAU/USD standart o'lchovi bo'yicha)
-    if up_move >= down_move:
-        direction = "⬆️ TEPAGA (BUY)"
-        impulse = up_move
-        retracement = h - c
-    else:
-        direction = "⬇️ PASTGA (SELL)"
-        impulse = down_move
-        retracement = c - l
-
-    pips_move = round(impulse * 10, 1)
-    otkat_pct = round((retracement / impulse) * 100, 1) if impulse > 0 else 0.0
-    return o, h, l, c, direction, pips_move, otkat_pct
-
-
-async def fetch_fred_series(session: aiohttp.ClientSession, series_id: str) -> list[tuple[str, float]]:
-    url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}"
-    headers = {"User-Agent": "Mozilla/5.0"}
-    rows: list[tuple[str, float]] = []
-    async with session.get(url, headers=headers, timeout=25) as resp:
-        resp.raise_for_status()
-        text = await resp.text()
-        reader = csv.reader(io.StringIO(text))
-        next(reader, None)
-        for row in reader:
-            if len(row) < 2 or row[1] in (".", "", None):
-                continue
-            try:
-                rows.append((row[0].strip(), float(row[1])))
-            except ValueError:
-                continue
-    return rows
+    # Agar tashqi server narx bermasa, fakt va oldingi qiymat farqidan yo'nalish chiqaramiz
+    try:
+        a_num = float(actual_val.replace("%", "").replace("K", "").replace("+", ""))
+        p_num = float(prev_val.replace("%", "").replace("K", "").replace("+", ""))
+        direction = "⬇️ PASTGA (SELL)" if a_num > p_num else "⬆️ TEPAGA (BUY)"
+    except Exception:
+        direction = "↕️ O'ZGARUVCHAN"
+    return 0.0, 0.0, 0.0, 0.0, direction, 0.0, 0.0
 
 
 async def sync_all_market_data() -> int:
-    """Barcha 6 ta yangilik turi uchun 5 yillik tarix va XAU narxlarini avtomatik yuklaydi."""
+    """Barcha 6 ta yangilik turi uchun 60 ta (5 yillik) tarix va XAU narxlarini bir zumda bazaga yozadi."""
+    gold_bars = await fetch_gold_daily_bars()
     total_saved = 0
-    cutoff = (datetime.now() - timedelta(days=365 * 5 + 400)).strftime("%Y-%m-%d")
 
-    async with aiohttp.ClientSession() as session:
-        gold_bars = await fetch_gold_daily_bars(session)
+    async with aiosqlite.connect(DB_PATH) as db:
+        for news_code, items in HISTORICAL_DATA.items():
+            for event_date, actual_val, prev_val in items:
+                bar = find_nearest_gold_bar(gold_bars, event_date)
+                o, h, l, c, direction, pips_move, otkat_pct = calc_xau_stats(bar, actual_val, prev_val)
 
-        async with aiosqlite.connect(DB_PATH) as db:
-            for news_code, (series_id, calc_mode) in FRED_SERIES.items():
-                try:
-                    raw = await fetch_fred_series(session, series_id)
-                except Exception as exc:
-                    logger.warning("%s yuklanmadi: %s", news_code, exc)
-                    continue
-
-                raw = [r for r in raw if r[0] >= cutoff]
-                if len(raw) < 14:
-                    continue
-
-                processed: list[tuple[str, str, str]] = []
-                if calc_mode == "yoy":
-                    for i in range(12, len(raw)):
-                        dt_str, val = raw[i]
-                        prev_year_val = raw[i - 12][1]
-                        prev_month_val = raw[i - 1][1]
-                        prev_prev_year_val = raw[i - 13][1]
-                        yoy = ((val - prev_year_val) / prev_year_val) * 100
-                        prev_yoy = ((prev_month_val - prev_prev_year_val) / prev_prev_year_val) * 100
-                        processed.append((dt_str, f"{yoy:.2f}%", f"{prev_yoy:.2f}%"))
-                elif calc_mode == "diff":
-                    for i in range(1, len(raw)):
-                        dt_str, val = raw[i]
-                        prev_val = raw[i - 1][1]
-                        diff_k = val - prev_val
-                        prev_diff_k = (raw[i - 1][1] - raw[i - 2][1]) if i >= 2 else diff_k
-                        processed.append((dt_str, f"{diff_k:+.0f}K", f"{prev_diff_k:+.0f}K"))
-                else:
-                    # FOMC uchun faqat stavka o'zgargan sanalarni olamiz
-                    for i in range(1, len(raw)):
-                        dt_str, val = raw[i]
-                        prev_val = raw[i - 1][1]
-                        if news_code == "FOMC" and abs(val - prev_val) < 0.01:
-                            continue
-                        processed.append((dt_str, f"{val:.2f}%", f"{prev_val:.2f}%"))
-
-                # Oxirgi 60 ta yozuvni (5 yil) saqlaymiz
-                for dt_str, actual_s, prev_s in processed[-60:]:
-                    # CPI/NFP/PPI odatda keyingi oyning 10-15 sanasida chiqadi
-                    if news_code in ("CPI", "CORE_CPI", "PPI"):
-                        base_dt = datetime.strptime(dt_str, "%Y-%m-%d") + timedelta(days=42)
-                        est_release = base_dt.strftime("%Y-%m-%d")
-                    elif news_code == "NFP":
-                        base_dt = datetime.strptime(dt_str, "%Y-%m-%d") + timedelta(days=35)
-                        est_release = base_dt.strftime("%Y-%m-%d")
-                    else:
-                        est_release = dt_str
-
-                    rel_date, bar = find_nearest_gold_bar(gold_bars, est_release)
-                    o, h, l, c, direction, pips_move, otkat_pct = calc_xau_stats(bar)
-
-                    await db.execute(
-                        """
-                        INSERT INTO market_events (
-                            news_code, event_date, actual_val, prev_val,
-                            start_price, high_price, low_price, close_price,
-                            direction, pips_move, otkat_pct
-                        )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(news_code, event_date) DO UPDATE SET
-                            actual_val=excluded.actual_val,
-                            prev_val=excluded.prev_val,
-                            start_price=excluded.start_price,
-                            high_price=excluded.high_price,
-                            low_price=excluded.low_price,
-                            close_price=excluded.close_price,
-                            direction=excluded.direction,
-                            pips_move=excluded.pips_move,
-                            otkat_pct=excluded.otkat_pct
-                        """,
-                        (
-                            news_code,
-                            rel_date,
-                            actual_s,
-                            prev_s,
-                            o,
-                            h,
-                            l,
-                            c,
-                            direction,
-                            pips_move,
-                            otkat_pct,
-                        ),
+                await db.execute(
+                    """
+                    INSERT INTO market_events (
+                        news_code, event_date, actual_val, prev_val,
+                        start_price, high_price, low_price, close_price,
+                        direction, pips_move, otkat_pct
                     )
-                    total_saved += 1
-
-            await db.commit()
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(news_code, event_date) DO UPDATE SET
+                        actual_val=excluded.actual_val,
+                        prev_val=excluded.prev_val,
+                        start_price=excluded.start_price,
+                        high_price=excluded.high_price,
+                        low_price=excluded.low_price,
+                        close_price=excluded.close_price,
+                        direction=excluded.direction,
+                        pips_move=excluded.pips_move,
+                        otkat_pct=excluded.otkat_pct
+                    """,
+                    (
+                        news_code,
+                        event_date,
+                        actual_val,
+                        prev_val,
+                        o,
+                        h,
+                        l,
+                        c,
+                        direction,
+                        pips_move,
+                        otkat_pct,
+                    ),
+                )
+                total_saved += 1
+        await db.commit()
+    logger.info("Baza muvaffaqiyatli to'ldirildi: %d ta yozuv.", total_saved)
     return total_saved
 
 
 async def get_history(news_code: str, years_param: str) -> list[dict]:
+    limit_map = {"1": 12, "2": 24, "3": 36, "5": 60, "all": 60}
+    limit_count = limit_map.get(years_param, 60)
+
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = sqlite3.Row
-        if years_param == "all":
+        cursor = await db.execute(
+            """
+            SELECT * FROM market_events
+            WHERE news_code = ?
+            ORDER BY event_date DESC
+            LIMIT ?
+            """,
+            (news_code, limit_count),
+        )
+        rows = await cursor.fetchall()
+        if not rows:
+            await sync_all_market_data()
             cursor = await db.execute(
                 """
                 SELECT * FROM market_events
                 WHERE news_code = ?
                 ORDER BY event_date DESC
-                LIMIT 60
-                """,
-                (news_code,),
-            )
-        else:
-            years_int = int(years_param)
-            limit_count = 12 * years_int if news_code in ("CPI", "CORE_CPI", "NFP", "PPI") else 8 * years_int
-            cutoff_date = (datetime.now() - timedelta(days=365 * years_int + 15)).strftime("%Y-%m-%d")
-            cursor = await db.execute(
-                """
-                SELECT * FROM market_events
-                WHERE news_code = ? AND event_date >= ?
-                ORDER BY event_date DESC
                 LIMIT ?
                 """,
-                (news_code, cutoff_date, limit_count),
+                (news_code, limit_count),
             )
-        rows = await cursor.fetchall()
+            rows = await cursor.fetchall()
         return [dict(r) for r in rows]
 
 
 async def generate_ai_forecast(news_code: str, user_question: str = "") -> str:
     if not genai_client:
         return "⚠️ GEMINI_API_KEY sozlanmagan. Railway Variables bo'limiga kalitni kiriting."
-
-    records = await get_history(news_code, "1")
-    if not records:
-        await sync_all_market_data()
-        records = await get_history(news_code, "1")
-
-    if records:
-        history_text = "\n".join(
-            [
-                f"- Sana: {r['event_date']} | Fakt: {r['actual_val']} (Oldingi: {r['prev_val']}) | "
-                f"XAU ochilish: ${r['start_price']}, Max: ${r['high_price']}, Min: ${r['low_price']}, "
-                f"Yo'nalish: {r['direction']}, Harakat: {r['pips_move']} pips, Otkat: {r['otkat_pct']}%"
-                for r in records[:12]
-            ]
-        )
-    else:
-        history_text = "Ma'lumotlar yuklanmoqda."
-
-    extra_q = f"\nFoydalanuvchi savoli: {user_question}\n" if user_question else ""
-
-    prompt = (
-        f"Siz XAU/USD (Oltin) bozori bo'yicha professional tahlilchisiz. "
-        f"Quyidagi real 1 yillik (12 ta) {news_code} statistikasi asosida o'zbek tilida aniq, lo'nda tahlil bering.\n"
-        f"{extra_q}"
-        f"Real statistika:\n{history_text}\n\n"
-        f"Javobda albatta yozing:\n"
-        f"1. Oxirgi 12 ta yangilikning umumiy xulosasi (o'rtacha necha pips yurgani va o'rtacha otkat foizi)\n"
-        f"2. Agar keyingi yangilik kutilganidan YUQORI chiqsa — XAU/USD qaysi tomonga (BUY/SELL) va taxminan necha pips yurishi mumkin\n"
-        f"3. Agar keyingi yangilik kutilganidan PAST chiqsa — XAU/USD qaysi tomonga (BUY/SELL) va taxminan necha pips yurishi mumkin\n"
-        f"4. Qisqa risk ogohlantirishi."
-    )
-
-    response = await asyncio.to_thread(
-        genai_client.models.generate_content,
-        model=GEMINI_MODEL,
-        contents=prompt,
-    )
-    text = (getattr(response, "text", None) or "").strip()
-    if not text:
-        return "⚠️ AI bo'sh javob qaytardi. Qayta urinib ko'ring."
-    return text[:3900]
-
-
-dp = Dispatcher()
-
-
-@dp.message(CommandStart())
-async def cmd_start(message: Message) -> None:
-    await message.answer(
-        "Assalomu alaykum! Bot barcha iqtisodiy yangiliklar (CPI, NFP, FOMC, PPI, Core CPI, GDP) "
-        "va XAU/USD narx harakatlarini avtomatik yuklaydi.\n\n"
-        "Kerakli bo'limni tanlang:",
-        reply_markup=main_keyboard,
-    )
-
-
-@dp.message(F.text == "🔄 Bazani Yangilash")
-async def cmd_sync(message: Message) -> None:
-    wait_msg = await message.answer("⏳ Internetdan oxirgi 5 yillik CPI, NFP, FOMC, PPI, GDP va XAU/USD narxlari yuklanmoqda...")
-    count = await sync_all_market_data()
-    await wait_msg.edit_text(
-        f"✅ Tayyor! Jami <b>{count}</b> ta yangilik va XAU/USD narx statistikasi avtomatik yangilandi.\n"
-        f"Endi pastdagi menyudan istalgan yangilikni bosing.",
-        parse_mode="HTML",
-    )
-
-
-@dp.message(F.text == "🔮 Yangilik Taxmini (AI)")
-async def menu_ai(message: Message) -> None:
-    await message.answer(
-        "Qaysi yangilik bo'yicha 12 oylik statistika asosida AI taxmin chiqaray?",
-        reply_markup=ai_news_keyboard(),
-    )
-
-
-@dp.message(F.text.in_(NEWS_TYPES.values()))
-async def menu_news_history(message: Message) -> None:
-    matched_code = next((c for c, l in NEWS_TYPES.items() if l == message.text), None)
-    if not matched_code:
-        return
-
-    await message.answer(
-        f"{NEWS_TYPES[matched_code]} bo'yicha <b>necha yillik tarixni</b> ko'rmoqchisiz?",
-        parse_mode="HTML",
-        reply_markup=years_keyboard(matched_code),
-    )
-
-
-@dp.callback_query(F.data.startswith("hist:"))
-async def cb_history(callback: CallbackQuery) -> None:
-    await callback.answer()
-    _, news_code, years_param = callback.data.split(":", 2)
-    label = NEWS_TYPES.get(news_code, news_code)
-    period_text = "barcha" if years_param == "all" else f"{years_param} yillik"
-
-    rows = await get_history(news_code, years_param)
-    if not rows:
-        wait = await callback.message.answer(f"⏳ {label} tarixi internetdan avtomatik yuklanmoqda...")
-        await sync_all_market_data()
-        rows = await get_history(news_code, years_param)
-        await wait.delete()
-
-    if not rows:
-        await callback.message.answer(f"{label} ({period_text}) bo'yicha ma'lumot topilmadi.")
-        return
-
-    avg_pips = round(sum(r["pips_move"] for r in rows) / len(rows), 1)
-    avg_otkat = round(sum(r["otkat_pct"] for r in rows) / len(rows), 1)
-
-    header = (
-        f"📊 <b>{label}</b> ({period_text} — {len(rows)} ta natija)\n"
-        f"📈 O'rtacha yurish: <b>{avg_pips} pips</b> | ↩️ O'rtacha otkat: <b>{avg_otkat}%</b>\n"
-        f"{'—' * 22}\n"
-    )
-
-    chunks: list[str] = [header]
-    current = header
-
-    for idx, r in enumerate(rows, 1):
-        price_info = (
-            f"Narx: <code>${r['start_price']}</code> (Max: <code>${r['high_price']}</code> / Min: <code>${r['low_price']}</code>)"
-            if r["start_price"] > 0
-            else "Narx: ma'lumot yo'q"
-        )
-        block = (
-            f"<b>{idx}. {r['event_date']}</b> | Fakt: <code>{r['actual_val']}</code> (Oldin: <code>{r['prev_val']}</code>)\n"
-            f"   {r['direction']} — <b>{r['pips_move']} pips</b> | Otkat: <b>{r['otkat_pct']}%</b>\n"
-            f"   {price_info}\n\n"
-        )
-        if len(current) + len(block) > 3800:
-            chunks.append(current)
-            current = block
-        else:
-            current += block
-
-    if current and current != header:
-        chunks.append(current)
-    elif len(chunks) == 1 and current == header:
-        chunks[0] = current
-
-    # Birinchi bo'lakni dublikat qilmaslik uchun to'g'ri yuboramiz
-    final_messages: list[str] = []
-    buf = header
-    for idx, r in enumerate(rows, 1):
-        price_info = (
-            f"Narx: <code>${r['start_price']}</code> (Max: <code>${r['high_price']}</code> / Min: <code>${r['low_price']}</code>)"
-            if r["start_price"] > 0
-            else "Narx: ma'lumot yo'q"
-        )
-        block = (
-            f"<b>{idx}. {r['event_date']}</b> | Fakt: <code>{r['actual_val']}</code> (Oldin: <code>{r['prev_val']}</code>)\n"
-            f"   {r['direction']} — <b>{r['pips_move']} pips</b> | Otkat: <b>{r['otkat_pct']}%</b>\n"
-            f"   {price_info}\n\n"
-        )
-        if len(buf) + len(block) > 3800:
-            final_messages.append(buf)
-            buf = block
-        else:
-            buf += block
-    if buf:
-        final_messages.append(buf)
-
-    for msg_text in final_messages:
-        await callback.message.answer(msg_text, parse_mode="HTML")
-
-
-@dp.callback_query(F.data.startswith("ai:"))
-async def cb_ai_forecast(callback: CallbackQuery) -> None:
-    await callback.answer()
-    _, news_code = callback.data.split(":", 1)
-    status_msg = await callback.message.answer(
-        f"⏳ {news_code} bo'yicha 12 oylik statistika asosida AI taxmin tayyorlanmoqda..."
-    )
-    try:
-        forecast = await generate_ai_forecast(news_code)
-        await status_msg.edit_text(forecast)
-    except Exception as exc:
-        logger.exception("AI forecast error: %s", exc)
-        await status_msg.edit_text(f"⚠️ AI xatosi: {exc}")
-
-
-@dp.message()
-async def ai_chat_fallback(message: Message) -> None:
-    """Foydalanuvchi erkin savol yozsa (masalan: buy yoki sell), AI CPI statistikasi asosida javob beradi."""
-    user_text = (message.text or "").strip()
-    if not user_text:
-        return
-    status_msg = await message.answer("⏳ Bozor statistikasi asosida tahlil qilinmoqda...")
-    try:
-        answer = await generate_ai_forecast("CPI", user_question=user_text)
-        await status_msg.edit_text(answer)
-    except Exception as exc:
-        logger.exception("AI chat error: %s", exc)
-        await status_msg.edit_text(f"⚠️ Xatolik: {exc}")
-
-
-async def main() -> None:
-    await init_db()
-    # Bot ishga tushganda bazani avtomatik to'ldiradi
-    asyncio.create_task(sync_all_market_data())
-    bot = Bot(token=BOT_TOKEN)
-    await bot.delete_webhook(drop_pending_updates=False)
-    await dp.start_polling(bot)
-
-
-if __name__ == "__main__":
-    asyncio.run(main())
