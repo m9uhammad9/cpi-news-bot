@@ -47,7 +47,6 @@ def to_safe_html(text: str) -> str:
 
 
 async def send_safe_html(target_message: Message, text: str, reply_markup=None):
-    # Telegram xabar uzunligi 4096 belgidan oshmasligi uchun bo'lib yuborish
     chunk_size = 3800
     for i in range(0, len(text), chunk_size):
         part = text[i : i + chunk_size]
@@ -167,10 +166,10 @@ async def _run_gemini(prompt: str) -> str:
         )
         raw = (resp.text or "").strip()
         if not raw:
-            return "⚠️ AI bo‘sh javob qaytardi. Qayta urinib ko‘ring."
+            return "⚠️ AI bo‘sh javob qaytardi."
         return to_safe_html(raw)
     except Exception as e:
-        return f"⚠️ AI so‘rovida xatolik: {html.escape(str(e))}"
+        return f"⚠️ AI xatosi: {html.escape(str(e))}"
 
 
 async def forecast_event(news_code: str, rows: list[dict]) -> str:
@@ -249,10 +248,9 @@ async def cmd_start(message: Message, state: FSMContext):
     await send_safe_html(
         message,
         "Assalomu alaykum! <b>XAU/USD CPI & Makro Tarix Bot</b>iga xush kelibsiz.\n\n"
-        "• Menyudan <b>CPI</b> yoki boshqa yangilikni tanlang — <b>necha yillik tarixni</b> ko‘rishni so‘rayman.\n"
-        "• TradingView alert kelganda natijalar avtomatik bazaga tushadi.\n"
+        "• Menyudan <b>CPI</b> yoki boshqa yangilikni tanlang.\n"
         "• Test yozuv qo‘shish uchun: <code>/addtest</code>\n"
-        "• <b>🔮 Yangilik Taxmini (AI)</b> ni bosing yoki istalgan savol yozing.",
+        "• <b>🔮 Yangilik Taxmini (AI)</b> ni bosing yoki savol yozing.",
         reply_markup=main_menu,
     )
 
@@ -273,7 +271,7 @@ async def cmd_addtest(message: Message):
     )
     await send_safe_html(
         message,
-        "✅ <b>CPI</b> uchun 1 ta test yozuv qo‘shildi. Endi menyudan <b>📊 CPI (Infilyatsiya)</b> ni bosib tekshiring.",
+        "✅ <b>CPI</b> uchun 1 ta test yozuv qo‘shildi. <b>📊 CPI (Infilyatsiya)</b> ni bosib tekshiring.",
     )
 
 
@@ -300,8 +298,7 @@ async def send_history(callback: CallbackQuery):
         period_lbl = "barcha" if years_back is None else f"{years_back} yillik"
         await send_safe_html(
             callback.message,
-            f"<b>{html.escape(code)}</b> ({period_lbl}) bo‘yicha hali bazada yozuv yo‘q.\n"
-            f"TradingView webhook yuboring yoki tekshirish uchun <code>/addtest</code> bosing.",
+            f"<b>{html.escape(code)}</b> ({period_lbl}) bo‘yicha hali yozuv yo‘q. Tekshirish uchun <code>/addtest</code> bosing.",
         )
         return
 
@@ -315,7 +312,7 @@ async def send_history(callback: CallbackQuery):
     period_txt = "barcha tarix" if years_back is None else f"{years_back} yillik tarix"
     header = (
         f"📜 <b>XAU/USD — {html.escape(code)} ({period_txt})</b>\n"
-        f"• Topilgan holatlar: <b>{len(rows)} ta</b>\n"
+        f"• Holatlar: <b>{len(rows)} ta</b>\n"
         f"• O‘rtacha yurish: <b>{avg_move:.2f} pt</b> | Eng kuchli: <b>{max_move:.2f} pt</b>\n"
         f"• O‘rtacha otkat: <b>{avg_otkat:.2f} pt ({otkat_pct:.1f}%)</b>\n"
         f"• Yo‘nalish: <b>{up_cnt} ▲ / {dn_cnt} ▼</b>\n\n"
