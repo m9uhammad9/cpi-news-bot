@@ -340,4 +340,166 @@ async def sync_all_market_data() -> int:
                     ),
                 )
                 total += 1
-        await db
+        await db.commit()
+    return total
+
+
+async def get_history(news_code: str, years_param: str) -> list[dict]:
+    limit_map = {"1": 12, "2": 24, "3": 36, "5": 60, "all": 60}
+    limit_count = limit_map.get(years_param, 60)
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = sqlite3.Row
+        cursor = await db.execute(
+            """
+            SELECT * FROM market_events
+            WHERE news_code = ?
+            ORDER BY event_date DESC
+            LIMIT ?
+            """,
+            (news_code, limit_count),
+        )
+        rows = await cursor.fetchall()
+        if not rows:
+            await sync_all_market_data()
+            cursor = await db.execute(
+                """
+                SELECT * FROM market_events
+                WHERE news_code = ?
+                ORDER BY event_date DESC
+                LIMIT ?
+                """,
+                (news_code, limit_count),
+            )
+            rows = await cursor.fetchall()
+        return [dict(r) for r in rows]
+
+
+async def generate_ai_forecast(news_code: str, user_question: str = "") -> str:
+    if not genai_client:
+        return "⚠️ GEMINI_API_KEY sozlanmagan."
+
+    records = await get_history(news_code, "5")
+    sample = "\n".join(
+        [
+            f"{r['event_date']} {r['event_time']} | Narx: ${r['start_price']} | {r['direction']} {r['pips_move']} pips | Otkat: {r['otkat_pct']}% | {r['reason']}"
+            for r in records[:20]
+        ]
+    )
+    extra = f"\nSavol: {user_question}\n" if user_question else ""
+    prompt = (
+        f"XAU/USD bo'yicha qisqa va aniq javob bering ({news_code}, {len(records)} ta yozuv).{extra}\n"
+        f"Ma'lumotlar:\n{sample}\n\n"
+        f"Faqat quyidagilarni qisqa yozing:\n"
+        f"1. O'rtacha harakat (pips) va otkat (%)\n"
+        f"2. Yuqori chiqsa: BUY/SELL ssenariysi va taxminiy pips\n"
+        f"3. Past chiqsa: BUY/SELL ssenariysi va taxminiy pips\n"
+        f"4. Qisqa risk ogohlantirishi."
+    )
+    response = await asyncio.to_thread(
+        genai_client.models.generate_content,
+        model=GEMINI_MODEL,
+        contents=prompt,
+    )
+    return ((getattr(response, "text", None) or "").strip() or "⚠️ Bo'sh javob.")[:3900]
+
+
+dp = Dispatcher()
+
+
+@dp.message(CommandStart())
+async def cmd_start(message: Message) -> None:
+    await message.answer(
+        "Yangilikni tanlang — har bir holat bo'yicha sana, soat, narx, pips, otkat va qisqa sabab chiqadi.",
+        reply_markup=main_keyboard,
+    )
+
+
+@dp.message(F.text == "🔄 Bazani Yangilash")
+async def cmd_sync(message: Message) -> None:
+    m = await message.answer("⏳ Yangilanmoqda...")
+    cnt = await sync_all_market_data()
+    await m.edit_text(f"✅ {cnt} ta yozuv yangilandi.")
+
+
+@dp.message(F.text == "🔮 Yangilik Taxmini (AI)")
+async def menu_ai(message: Message) -> None:
+    await message.answer("Qaysi yangilik bo'yicha AI taxmin chiqaray?", reply_markup=ai_news_keyboard())
+
+
+@dp.message(F.text.in_(NEWS_TYPES.values()))
+async def menu_news(message: Message) -> None:
+    code = next((c for c, l in NEWS_TYPES.items() if l == message.text), None)
+    if not code:
+        return
+    await message.answer(f"{NEWS_TYPES[code]} — muddatni tanlang:", reply_markup=years_keyboard(code))
+
+
+@dp.callback_query(F.data.startswith("hist:"))
+async def cb_hist(callback: CallbackQuery) -> None:
+    await callback.answer()
+    _, news_code, years_param = callback.data.split(":", 2)
+    rows = await get_history(news_code, years_param)
+    if not rows:
+        await callback.message.answer("Ma'lumot topilmadi.")
+        return
+
+    chunks: list[str] = []
+    buf = f"<b>{NEWS_TYPES.get(news_code, news_code)}</b> ({len(rows)} ta):\n\n"
+    for idx, r in enumerate(rows, 1):
+        price_str = f"${r['start_price']}" if r["start_price"] > 0 else "—"
+        line = (
+            f"<b>{idx}. {r['event_date']} | {r['event_time']} (UZT)</b>\n"
+            f"Narx: <code>{price_str}</code> | {r['direction']} <b>{r['pips_move']} pips</b> | Otkat: <b>{r['otkat_pct']}%</b>\n"
+            f"<i>Sabab:</i> {r['reason']}\n\n"
+        )
+        if len(buf) + len(line) > 3700:
+            chunks.append(buf)
+            buf = line
+        else:
+            buf += line
+    if buf:
+        chunks.append(buf)
+
+    for c in chunks:
+        await callback.message.answer(c, parse_mode="HTML")
+
+
+@dp.callback_query(F.data.startswith("ai:"))
+async def cb_ai(callback: CallbackQuery) -> None:
+    await callback.answer()
+    _, news_code = callback.data.split(":", 1)
+    m = await callback.message.answer(f"⏳ {news_code} tahlili tayyorlanmoqda...")
+    try:
+        ans = await generate_ai_forecast(news_code)
+        await m.edit_text(ans)
+    except Exception as exc:
+        await m.edit_text(f"⚠️ Xato: {exc}")
+
+
+@dp.message()
+async def fallback_ai(message: Message) -> None:
+    txt = (message.text or "").strip()
+    if not txt:
+        return
+    m = await message.answer("⏳ Tahlil qilinmoqda...")
+    try:
+        ans = await generate_ai_forecast("CPI", user_question=txt)
+        await m.edit_text(ans)
+    except Exception as exc:
+        await m.edit_text(f"⚠️ Xato: {exc}")
+
+
+async def main() -> None:
+    await init_db()
+    try:
+        await sync_all_market_data()
+    except Exception as exc:
+        logger.warning("Boshlang'ich sync ogohlantirishi: %s", exc)
+    bot = Bot(token=BOT_TOKEN)
+    await bot.delete_webhook(drop_pending_updates=True)
+    await dp.start_polling(bot)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
