@@ -12,6 +12,7 @@ from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
+    BotCommand,
     Message,
     CallbackQuery,
     ReplyKeyboardMarkup,
@@ -48,6 +49,33 @@ NEWS_TYPES = [
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 scheduler = AsyncIOScheduler(timezone=UZ_TZ)
+
+
+def get_impact_flags(impact: str, news_code: str = "") -> str:
+    """
+    Kuchli (High): 3 ta kichik qizil bayroqcha -> 🚩🚩🚩
+    O'rtacha (Medium): 2 ta kichik yashil -> 🟢🟢
+    1-darajali / Past (Low): 1 ta oq bayroqcha -> 🏳️
+    """
+    imp = (impact or "").strip().lower()
+    code = (news_code or "").strip().upper()
+    if imp == "high" or code in ("CPI", "NFP", "FOMC", "CORE_CPI", "GDP"):
+        return "🚩🚩🚩"
+    if imp == "medium" or code in ("PPI",):
+        return "🟢🟢"
+    return "🏳️"
+
+
+async def setup_bot_commands():
+    commands = [
+        BotCommand(command="start", description="🏠 Asosiy menyu va rozilik"),
+        BotCommand(command="signal", description="🎯 Kunlik Gold signali (150-200 pips)"),
+        BotCommand(command="stat", description="📊 XAU/USD yangiliklar statistikasi"),
+        BotCommand(command="news", description="📅 Haftalik iqtisodiy yangiliklar"),
+        BotCommand(command="sync", description="🔄 ForexFactory kalendarini yangilash"),
+        BotCommand(command="addtest", description="🧪 Test natija qo‘shish"),
+    ]
+    await bot.set_my_commands(commands)
 
 
 def to_safe_html(text: str) -> str:
@@ -157,6 +185,21 @@ async def init_db():
             )
             """
         )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS daily_gold_signals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                direction TEXT NOT NULL,
+                ref_price REAL DEFAULT 0.0,
+                entry_zone TEXT NOT NULL,
+                exit_zone TEXT NOT NULL,
+                stop_zone TEXT NOT NULL,
+                expected_pips TEXT NOT NULL,
+                reason_text TEXT NOT NULL
+            )
+            """
+        )
         cursor = await db.execute("PRAGMA table_info(cpi_events)")
         cols = {row[1] for row in await cursor.fetchall()}
         migrations = {
@@ -195,10 +238,7 @@ async def register_user(user_id: int, full_name: str = "", username: str = ""):
 
 async def set_user_optin(user_id: int, opted_in: int):
     async with aiosqlite.connect(DB_NAME) as db:
-        await db.execute(
-            "UPDATE users SET opted_in = ? WHERE user_id = ?",
-            (opted_in, user_id),
-        )
+        await db.execute("UPDATE users SET opted_in = ? WHERE user_id = ?", (opted_in, user_id))
         await db.commit()
 
 
@@ -306,23 +346,13 @@ async def get_history(news_code: str, years_back: int | None, current_year: int)
         db.row_factory = aiosqlite.Row
         if years_back is None:
             cursor = await db.execute(
-                """
-                SELECT * FROM cpi_events
-                WHERE news_code = ?
-                ORDER BY id DESC
-                LIMIT 30
-                """,
+                "SELECT * FROM cpi_events WHERE news_code = ? ORDER BY id DESC LIMIT 30",
                 (news_code.upper(),),
             )
         else:
             min_year = current_year - years_back + 1
             cursor = await db.execute(
-                """
-                SELECT * FROM cpi_events
-                WHERE news_code = ? AND year >= ?
-                ORDER BY id DESC
-                LIMIT 30
-                """,
+                "SELECT * FROM cpi_events WHERE news_code = ? AND year >= ? ORDER BY id DESC LIMIT 30",
                 (news_code.upper(), min_year),
             )
         rows = await cursor.fetchall()
@@ -332,10 +362,48 @@ async def get_history(news_code: str, years_back: int | None, current_year: int)
 async def get_recent_all_history(limit: int = 20):
     async with aiosqlite.connect(DB_NAME) as db:
         db.row_factory = aiosqlite.Row
-        cursor = await db.execute(
-            "SELECT * FROM cpi_events ORDER BY id DESC LIMIT ?",
-            (limit,),
+        cursor = await db.execute("SELECT * FROM cpi_events ORDER BY id DESC LIMIT ?", (limit,))
+        rows = await cursor.fetchall()
+        return [dict(r) for r in rows]
+
+
+async def save_daily_signal(
+    created_at: str,
+    direction: str,
+    ref_price: float,
+    entry_zone: str,
+    exit_zone: str,
+    stop_zone: str,
+    expected_pips: str,
+    reason_text: str,
+):
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute(
+            """
+            INSERT INTO daily_gold_signals (
+                created_at, direction, ref_price, entry_zone,
+                exit_zone, stop_zone, expected_pips, reason_text
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                created_at,
+                direction,
+                ref_price,
+                entry_zone,
+                exit_zone,
+                stop_zone,
+                expected_pips,
+                reason_text,
+            ),
         )
+        await db.commit()
+
+
+async def get_recent_signals(limit: int = 5) -> list[dict]:
+    async with aiosqlite.connect(DB_NAME) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute("SELECT * FROM daily_gold_signals ORDER BY id DESC LIMIT ?", (limit,))
         rows = await cursor.fetchall()
         return [dict(r) for r in rows]
 
@@ -469,773 +537,6 @@ async def ask_question(question: str, rows: list[dict], upcoming: list[dict]) ->
     return await _run_gemini(prompt)
 
 
-# ================= FOREX FACTORY KALENDAR PARSER =================
-def classify_news_code(title: str) -> str | None:
-    t = title.lower()
-    if "core cpi" in t:
-        return "CORE_CPI"
-    if "cpi" in t or "consumer price" in t:
-        return "CPI"
-    if "non-farm" in t or "nonfarm" in t or "nfp" in t:
-        return "NFP"
-    if "fomc" in t or "federal funds rate" in t or "powell" in t:
-        return "FOMC"
-    if "ppi" in t or "producer price" in t:
-        return "PPI"
-    if "gdp" in t:
-        return "GDP"
-    return None
-
-
-def parse_ff_time_to_uz(date_str: str, time_str: str) -> datetime | None:
-    try:
-        clean_time = time_str.strip().lower()
-        if not clean_time or "day" in clean_time or "tentative" in clean_time:
-            return None
-        dt_ny = datetime.strptime(f"{date_str} {clean_time}", "%Y-%m-%d %I:%M%p").replace(tzinfo=NY_TZ)
-        return dt_ny.astimezone(UZ_TZ)
-    except Exception:
-        return None
-
-
-async def fetch_forexfactory_week() -> list[dict]:
-    events: list[dict] = []
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/125.0 Safari/537.36",
-        "Accept": "application/json, text/html;q=0.9,*/*;q=0.8",
-    }
-
-    json_url = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
-    try:
-        async with aiohttp.ClientSession(headers=headers) as session:
-            async with session.get(json_url, timeout=15) as resp:
-                if resp.status == 200:
-                    data = await resp.json(content_type=None)
-                    for item in data:
-                        if str(item.get("country", "")).upper() != "USD":
-                            continue
-                        impact = str(item.get("impact", ""))
-                        title = str(item.get("title", "")).strip()
-                        code = classify_news_code(title)
-                        if impact not in ("High", "Medium") and not code:
-                            continue
-                        raw_date = str(item.get("date", ""))
-                        if not raw_date:
-                            continue
-                        try:
-                            dt_parsed = datetime.fromisoformat(raw_date)
-                            dt_uz = dt_parsed.astimezone(UZ_TZ)
-                        except Exception:
-                            continue
-
-                        news_code = code or "USD_NEWS"
-                        uid = f"{dt_uz.strftime('%Y%m%d_%H%M')}_{news_code}_{title[:20]}"
-                        events.append(
-                            {
-                                "event_uid": uid,
-                                "news_code": news_code,
-                                "title": title,
-                                "currency": "USD",
-                                "impact": impact or "High",
-                                "event_dt_uz": dt_uz.strftime("%Y-%m-%d %H:%M"),
-                                "forecast_val": str(item.get("forecast") or "").strip(),
-                                "previous_val": str(item.get("previous") or "").strip(),
-                                "actual_val": str(item.get("actual") or "").strip(),
-                            }
-                        )
-                    if events:
-                        return events
-    except Exception:
-        pass
-
-    cal_url = "https://www.forexfactory.com/calendar?week=this"
-    try:
-        async with aiohttp.ClientSession(headers=headers) as session:
-            async with session.get(cal_url, timeout=15) as resp:
-                if resp.status != 200:
-                    return events
-                page_html = await resp.text()
-                soup = BeautifulSoup(page_html, "html.parser")
-                current_date = datetime.now(NY_TZ).strftime("%Y-%m-%d")
-                current_time = ""
-
-                for row in soup.select("tr.calendar__row"):
-                    date_cell = row.select_one("td.calendar__date")
-                    if date_cell and date_cell.get_text(strip=True):
-                        raw_d = date_cell.get_text(" ", strip=True)
-                        try:
-                            parts = raw_d.split()
-                            if len(parts) >= 3:
-                                parsed_d = datetime.strptime(
-                                    f"{parts[1]} {parts[2]} {datetime.now(NY_TZ).year}", "%b %d %Y"
-                                )
-                                current_date = parsed_d.strftime("%Y-%m-%d")
-                        except Exception:
-                            pass
-
-                    time_cell = row.select_one("td.calendar__time")
-                    if time_cell and time_cell.get_text(strip=True):
-                        current_time = time_cell.get_text(strip=True)
-
-                    curr_cell = row.select_one("td.calendar__currency")
-                    currency = curr_cell.get_text(strip=True) if curr_cell else ""
-                    if currency != "USD":
-                        continue
-
-                    impact_span = row.select_one("td.calendar__impact span")
-                    impact_cls = " ".join(impact_span.get("class", [])) if impact_span else ""
-                    impact = "High" if "red" in impact_cls else ("Medium" if "ora" in impact_cls else "Low")
-
-                    title_cell = row.select_one("td.calendar__event")
-                    title = title_cell.get_text(strip=True) if title_cell else ""
-                    code = classify_news_code(title)
-                    if impact not in ("High", "Medium") and not code:
-                        continue
-
-                    dt_uz = parse_ff_time_to_uz(current_date, current_time)
-                    if not dt_uz:
-                        continue
-
-                    actual_cell = row.select_one("td.calendar__actual")
-                    forecast_cell = row.select_one("td.calendar__forecast")
-                    prev_cell = row.select_one("td.calendar__previous")
-
-                    news_code = code or "USD_NEWS"
-                    uid = f"{dt_uz.strftime('%Y%m%d_%H%M')}_{news_code}_{title[:20]}"
-                    events.append(
-                        {
-                            "event_uid": uid,
-                            "news_code": news_code,
-                            "title": title,
-                            "currency": "USD",
-                            "impact": impact,
-                            "event_dt_uz": dt_uz.strftime("%Y-%m-%d %H:%M"),
-                            "forecast_val": forecast_cell.get_text(strip=True) if forecast_cell else "",
-                            "previous_val": prev_cell.get_text(strip=True) if prev_cell else "",
-                            "actual_val": actual_cell.get_text(strip=True) if actual_cell else "",
-                        }
-                    )
-    except Exception:
-        pass
-
-    return events
-
-
-async def sync_calendar_and_notify(announce_weekly: bool = False):
-    events = await fetch_forexfactory_week()
-    if not events:
-        return 0
-
-    new_high_events = []
-    async with aiosqlite.connect(DB_NAME) as db:
-        for ev in events:
-            cursor = await db.execute(
-                "SELECT id, actual_val FROM scheduled_news WHERE event_uid = ?",
-                (ev["event_uid"],),
-            )
-            existing = await cursor.fetchone()
-            if not existing:
-                await db.execute(
-                    """
-                    INSERT INTO scheduled_news (
-                        event_uid, news_code, title, currency, impact,
-                        event_dt_uz, forecast_val, previous_val, actual_val
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        ev["event_uid"],
-                        ev["news_code"],
-                        ev["title"],
-                        ev["currency"],
-                        ev["impact"],
-                        ev["event_dt_uz"],
-                        ev["forecast_val"],
-                        ev["previous_val"],
-                        ev["actual_val"],
-                    ),
-                )
-                if ev["impact"] == "High" or ev["news_code"] in ("CPI", "NFP", "FOMC", "PPI", "CORE_CPI", "GDP"):
-                    new_high_events.append(ev)
-            else:
-                await db.execute(
-                    """
-                    UPDATE scheduled_news
-                    SET forecast_val = COALESCE(NULLIF(?, ''), forecast_val),
-                        previous_val = COALESCE(NULLIF(?, ''), previous_val),
-                        actual_val = COALESCE(NULLIF(?, ''), actual_val)
-                    WHERE event_uid = ?
-                    """,
-                    (ev["forecast_val"], ev["previous_val"], ev["actual_val"], ev["event_uid"]),
-                )
-        await db.commit()
-
-    if announce_weekly and new_high_events:
-        lines = ["📅 <b>BU HAFTADAGI MUHIM USD / XAUUSD YANGILIKLARI</b>\n(Toshkent vaqti bilan)\n"]
-        for ev in new_high_events:
-            dt_obj = datetime.strptime(ev["event_dt_uz"], "%Y-%m-%d %H:%M")
-            lines.append(
-                f"• <b>{dt_obj.strftime('%d.%m %H:%M')}</b> — <b>{html.escape(ev['title'])}</b> ({ev['news_code']})\n"
-                f"  Kutilmoqda: <code>{html.escape(ev['forecast_val'] or '-')}</code> | Avvalgi: <code>{html.escape(ev['previous_val'] or '-')}</code>"
-            )
-        lines.append(
-            "\n🔔 Yangilikka <b>1 soat</b> qolganda ogohlantirish, <b>5 va 3 daqiqa</b> qolganda esa "
-            "eng yuqori ehtimolli <b>BUY / SELL</b> signali yuboriladi!"
-        )
-        await broadcast_message("\n".join(lines), only_opted_in=False, reply_markup=consent_inline_kb(False))
-
-    return len(new_high_events)
-
-
-async def get_upcoming_news(limit: int = 15) -> list[dict]:
-    now_str = (datetime.now(UZ_TZ) - timedelta(minutes=15)).strftime("%Y-%m-%d %H:%M")
-    async with aiosqlite.connect(DB_NAME) as db:
-        db.row_factory = aiosqlite.Row
-        cursor = await db.execute(
-            """
-            SELECT * FROM scheduled_news
-            WHERE event_dt_uz >= ?
-            ORDER BY event_dt_uz ASC
-            LIMIT ?
-            """,
-            (now_str, limit),
-        )
-        rows = await cursor.fetchall()
-        return [dict(r) for r in rows]
-
-
-# ================= AVTOMATIK OGOHLANTIRISH VA SIGNAL SCHEDULER =================
-async def check_upcoming_alerts():
-    now_uz = datetime.now(UZ_TZ)
-    upcoming = await get_upcoming_news(limit=25)
-
-    for ev in upcoming:
-        try:
-            ev_dt = datetime.strptime(ev["event_dt_uz"], "%Y-%m-%d %H:%M").replace(tzinfo=UZ_TZ)
-        except Exception:
-            continue
-
-        diff_minutes = (ev_dt - now_uz).total_seconds() / 60.0
-        time_hm = ev_dt.strftime("%H:%M")
-
-        # 1) 1 soat (55 - 65 daqiqa) qolganda barchaga ogohlantirish + rozilik taklifi
-        if 55 <= diff_minutes <= 65 and int(ev["warned_1h"]) == 0:
-            async with aiosqlite.connect(DB_NAME) as db:
-                await db.execute("UPDATE scheduled_news SET warned_1h = 1 WHERE id = ?", (ev["id"],))
-                await db.commit()
-
-            msg = (
-                f"⏰ <b>DIQQAT! MUHIM YANGILIK OGOHLANTIRISHI</b>\n\n"
-                f"Bugun soat <b>{time_hm}</b> da <b>{html.escape(ev['title'])} ({html.escape(ev['news_code'])})</b> chiqishiga <b>1 soat</b> qoldi!\n"
-                f"• Kutilmoqda (Forecast): <code>{html.escape(ev['forecast_val'] or 'Noma’lum')}</code>\n"
-                f"• Avvalgi (Previous): <code>{html.escape(ev['previous_val'] or 'Noma’lum')}</code>\n\n"
-                f"💡 <i>Xohlasangiz, sizga o‘zimning natijamni va kutilayotgan vaziyat haqida batafsil aytib beraman. "
-                f"Har qanday vaziyatda va yangiliklarda tezkor xabar olish uchun quyidagi tugma orqali rozilik bering (✅):</i>"
-            )
-            await broadcast_message(msg, only_opted_in=False, reply_markup=consent_inline_kb(False))
-
-        # 2) 5 daqiqa (4.0 - 5.5 daqiqa) qolganda ehtimoli yuqori BUY/SELL signal
-        elif 4.0 <= diff_minutes <= 5.5 and int(ev["signaled_5m"]) == 0:
-            async with aiosqlite.connect(DB_NAME) as db:
-                await db.execute("UPDATE scheduled_news SET signaled_5m = 1 WHERE id = ?", (ev["id"],))
-                await db.commit()
-
-            rows = await get_history(ev["news_code"], years_back=5, current_year=now_uz.year)
-            ai_sig = await generate_pre_news_signal(
-                news_code=ev["news_code"],
-                title=ev["title"],
-                minutes_left=5,
-                forecast_val=ev["forecast_val"],
-                previous_val=ev["previous_val"],
-                rows=rows,
-            )
-            header = (
-                f"🚨 <b>5 DAQIQA QOLDI — {html.escape(ev['title'])} ({time_hm})</b>\n"
-                f"━━━━━━━━━━━━━━━━━━━━\n"
-            )
-            await broadcast_message(header + ai_sig, only_opted_in=False)
-
-        # 3) 3 daqiqa (2.0 - 3.5 daqiqa) qolganda yakuniy BUY/SELL signal
-        elif 2.0 <= diff_minutes <= 3.5 and int(ev["signaled_3m"]) == 0:
-            async with aiosqlite.connect(DB_NAME) as db:
-                await db.execute("UPDATE scheduled_news SET signaled_3m = 1 WHERE id = ?", (ev["id"],))
-                await db.commit()
-
-            rows = await get_history(ev["news_code"], years_back=5, current_year=now_uz.year)
-            ai_sig = await generate_pre_news_signal(
-                news_code=ev["news_code"],
-                title=ev["title"],
-                minutes_left=3,
-                forecast_val=ev["forecast_val"],
-                previous_val=ev["previous_val"],
-                rows=rows,
-            )
-            header = (
-                f"🔥 <b>YAKUNIY SIGNAL (3 DAQIQA QOLDI) — {html.escape(ev['title'])} ({time_hm})</b>\n"
-                f"━━━━━━━━━━━━━━━━━━━━\n"
-            )
-            await broadcast_message(header + ai_sig, only_opted_in=False)
-
-
-# ================= KLAVIATURA VA TUGMALAR =================
-main_menu = ReplyKeyboardMarkup(
-    keyboard=[
-        [KeyboardButton(text="📊 CPI (Infilyatsiya)"), KeyboardButton(text="👥 NFP (Mehnat bozori)")],
-        [KeyboardButton(text="🏦 FOMC / Stavka"), KeyboardButton(text="🏭 PPI")],
-        [KeyboardButton(text="📈 Core CPI"), KeyboardButton(text="🌍 GDP (YaIM)")],
-        [KeyboardButton(text="🎯 Kunlik Gold Signali"), KeyboardButton(text="📅 Haftalik Yangiliklar")],
-        [KeyboardButton(text="🔮 Yangilik Taxmini (AI)")],
-        [KeyboardButton(text="✅ Xabarlarga Rozilik / Holat"), KeyboardButton(text="❓ Yordam / Savol berish")],
-    ],
-    resize_keyboard=True,
-    is_persistent=True,
-)
-
-
-def consent_inline_kb(opted_in: bool) -> InlineKeyboardMarkup:
-    if opted_in:
-        return InlineKeyboardMarkup(
-            inline_keyboard=[
-                [InlineKeyboardButton(text="✅ Rozilik berilgan (Ptichka yoqilgan)", callback_data="optin:off")],
-                [InlineKeyboardButton(text="🔮 Hozirgi kutilayotgan vaziyatni ko‘rish", callback_data="fc:CPI")],
-            ]
-        )
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="☑️ Ha, roziman (Ptichka qo‘yish)", callback_data="optin:on")],
-            [InlineKeyboardButton(text="🔮 Kutilayotgan vaziyatni ko‘rish", callback_data="fc:CPI")],
-        ]
-    )
-
-
-def years_kb(code: str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(text="1 yillik", callback_data=f"yrs:{code}:1"),
-                InlineKeyboardButton(text="2 yillik", callback_data=f"yrs:{code}:2"),
-            ],
-            [
-                InlineKeyboardButton(text="3 yillik", callback_data=f"yrs:{code}:3"),
-                InlineKeyboardButton(text="5 yillik", callback_data=f"yrs:{code}:5"),
-            ],
-            [
-                InlineKeyboardButton(text="🗂 Barcha tarix", callback_data=f"yrs:{code}:all"),
-            ],
-        ]
-    )
-
-
-def format_event_post(
-    news_code: str,
-    event_date: str,
-    direction: str,
-    start_price: float,
-    end_price: float,
-    move_pips: float,
-    otkat_from: float,
-    otkat_to: float,
-    otkat_pips: float,
-    actual_val: str = "",
-    forecast_val: str = "",
-    previous_val: str = "",
-    fact_reason: str = "",
-) -> str:
-    dir_badge = "BUY ▲ (Tepaga)" if direction == "▲" else "SELL ▼ (Pastga)"
-    lines = [
-        f"📢 <b>XAU/USD — {html.escape(news_code)} NATIJASI ({html.escape(event_date)})</b>",
-        "━━━━━━━━━━━━━━━━━━━━",
-        f"• Yo‘nalish: <b>{dir_badge}</b>",
-        f"• Asosiy harakat: <b>{move_pips:.1f} pips</b> (<code>{start_price:.2f}</code> ➔ <code>{end_price:.2f}</code>)",
-        f"• Otkat (qaytish): <b>{otkat_pips:.1f} pips</b> (<code>{otkat_from:.2f}</code> ➔ <code>{otkat_to:.2f}</code>)",
-    ]
-    if actual_val or forecast_val or previous_val:
-        lines.append(
-            f"• Raqamlar: Actual: <code>{html.escape(actual_val or '-')}</code> | "
-            f"Forecast: <code>{html.escape(forecast_val or '-')}</code> | "
-            f"Previous: <code>{html.escape(previous_val or '-')}</code>"
-        )
-    if fact_reason:
-        lines.append(f"\n📌 <b>Nima sababdan bunday bo‘ldi (Faktlar):</b>\n{fact_reason}")
-    return "\n".join(lines)
-
-
-# ================= HANDLERS =================
-@dp.message(CommandStart())
-async def cmd_start(message: Message, state: FSMContext):
-    await state.clear()
-    await register_user(
-        message.from_user.id,
-        full_name=message.from_user.full_name,
-        username=message.from_user.username or "",
-    )
-    opted = await get_user_optin(message.from_user.id)
-
-    welcome = (
-        f"Assalomu alaykum, <b>{html.escape(message.from_user.first_name or 'Do‘st')}</b>! "
-        f"<b>XAU/USD CPI & Makro Tahlil Bot</b>iga xush kelibsiz.\n\n"
-        f"Xohlasangiz, sizga o‘zimning natijamni va kutilayotgan vaziyat haqida batafsil aytib beraman.\n"
-        f"Har qanday vaziyatda va muhim yangiliklarda (1 soat oldin ogohlantirish, 5 va 3 daqiqa qolganda BUY/SELL signali hamda natija faktlari) "
-        f"xabar olish uchun quyidagi tugma orqali <b>rozilik bering (ptichka qo‘ying)</b> 👇"
-    )
-    await send_safe_html(message, welcome, reply_markup=main_menu)
-    await send_safe_html(
-        message,
-        "🔔 <b>Bildirishnomalar va shaxsiy natijalar roziligi:</b>",
-        reply_markup=consent_inline_kb(bool(opted)),
-    )
-
-
-@dp.message(F.text == "✅ Xabarlarga Rozilik / Holat")
-async def consent_menu(message: Message):
-    await register_user(
-        message.from_user.id,
-        full_name=message.from_user.full_name,
-        username=message.from_user.username or "",
-    )
-    opted = await get_user_optin(message.from_user.id)
-    status_txt = "✅ <b>Siz rozilik bergansiz (ptichka yoqilgan).</b>" if opted else "☑️ <b>Hali rozilik belgilanmagan.</b>"
-    await send_safe_html(
-        message,
-        f"{status_txt}\n\n"
-        f"Xohlasangiz, sizga o‘zimning natijamni va kutilayotgan vaziyat haqida aytib beraman. "
-        f"Har qanday vaziyatda va yangiliklarda xabar yuborishim uchun quyidan holatni tanlang:",
-        reply_markup=consent_inline_kb(bool(opted)),
-    )
-
-
-@dp.callback_query(F.data.startswith("optin:"))
-async def toggle_optin(callback: CallbackQuery):
-    action = callback.data.split(":")[1]
-    await register_user(
-        callback.from_user.id,
-        full_name=callback.from_user.full_name,
-        username=callback.from_user.username or "",
-    )
-    new_val = 1 if action == "on" else 0
-    await set_user_optin(callback.from_user.id, new_val)
-    await callback.answer("Saqlandi!")
-
-    if new_val == 1:
-        text = (
-            "✅ <b>Roziligingiz qabul qilindi! (Ptichka qo‘yildi)</b>\n\n"
-            "Endi sizga har qanday vaziyatda, haftalik muhim yangiliklarda, 1 soat oldingi ogohlantirishlarda, "
-            "5 va 3 daqiqa qolgandagi BUY/SELL signallarida hamda natija faktlarida uzluksiz xabar yuborib boraman."
-        )
-    else:
-        text = "☑️ Shaxsiy qo‘shimcha bildirishnomalar o‘chirildi. Istalgan vaqtda qayta yoqishingiz mumkin."
-
-    try:
-        await callback.message.edit_text(text, parse_mode="HTML", reply_markup=consent_inline_kb(bool(new_val)))
-    except Exception:
-        await send_safe_html(callback.message, text, reply_markup=consent_inline_kb(bool(new_val)))
-
-
-@dp.message(F.text == "📅 Haftalik Yangiliklar")
-async def weekly_news_handler(message: Message):
-    await register_user(message.from_user.id, message.from_user.full_name, message.from_user.username or "")
-    wait = await message.answer("⏳ ForexFactory kalendaridan bu haftadagi yangiliklar olinmoqda...")
-    await sync_calendar_and_notify(announce_weekly=False)
-    upcoming = await get_upcoming_news(limit=15)
-
-    if not upcoming:
-        txt = "📅 Hozircha bu hafta uchun yaqinlashayotgan muhim USD yangiliklari topilmadi. Keyinroq qayta tekshiring."
-    else:
-        lines = ["📅 <b>BU HAFTADAGI MUHIM USD / XAUUSD YANGILIKLARI</b>\n(Toshkent vaqti bilan)\n"]
-        for idx, ev in enumerate(upcoming, start=1):
-            dt_obj = datetime.strptime(ev["event_dt_uz"], "%Y-%m-%d %H:%M")
-            lines.append(
-                f"{idx}. <b>{dt_obj.strftime('%d.%m %H:%M')}</b> — <b>{html.escape(ev['title'])}</b> ({html.escape(ev['news_code'])})\n"
-                f"    Kutilmoqda: <code>{html.escape(ev['forecast_val'] or '-')}</code> | Avvalgi: <code>{html.escape(ev['previous_val'] or '-')}</code>"
-            )
-        txt = "\n".join(lines)
-
-    try:
-        await wait.edit_text(txt, parse_mode="HTML")
-    except Exception:
-        await wait.delete()
-        await send_safe_html(message, txt, reply_markup=main_menu)
-
-
-@dp.message(Command("sync"))
-async def cmd_sync(message: Message):
-    cnt = await sync_calendar_and_notify(announce_weekly=True)
-    await send_safe_html(
-        message,
-        f"✅ Kalendar yangilandi. Yangi qo‘shilgan muhim yangiliklar: <b>{cnt} ta</b>.",
-        reply_markup=main_menu,
-    )
-
-
-@dp.message(Command("addtest"))
-async def cmd_addtest(message: Message):
-    now = datetime.now(UZ_TZ)
-    start_p = 2680.50
-    end_p = 2695.50
-    move_pips = 150.0
-    otkat_from = 2695.50
-    otkat_to = 2688.00
-    otkat_pips = 75.0
-
-    fact = await generate_fact_reason(
-        news_code="CPI",
-        direction="▲",
-        start_price=start_p,
-        end_price=end_p,
-        move_pips=move_pips,
-        otkat_from=otkat_from,
-        otkat_to=otkat_to,
-        otkat_pips=otkat_pips,
-        actual_val="2.9%",
-        forecast_val="3.1%",
-        previous_val="3.1%",
-    )
-
-    await add_event(
-        news_code="CPI",
-        event_date=now.strftime("%Y-%m-%d"),
-        year=now.year,
-        price=start_p,
-        start_price=start_p,
-        end_price=end_p,
-        otkat_from=otkat_from,
-        otkat_to=otkat_to,
-        direction="▲",
-        move_pts=15.0,
-        move_pips=move_pips,
-        otkat_pts=7.5,
-        otkat_pips=otkat_pips,
-        actual_val="2.9%",
-        forecast_val="3.1%",
-        previous_val="3.1%",
-        fact_reason=fact,
-        extra_info="Test yozuv",
-        created_at=now.strftime("%Y-%m-%d %H:%M"),
-    )
-
-    post_text = format_event_post(
-        news_code="CPI",
-        event_date=now.strftime("%Y-%m-%d"),
-        direction="▲",
-        start_price=start_p,
-        end_price=end_p,
-        move_pips=move_pips,
-        otkat_from=otkat_from,
-        otkat_to=otkat_to,
-        otkat_pips=otkat_pips,
-        actual_val="2.9%",
-        forecast_val="3.1%",
-        previous_val="3.1%",
-        fact_reason=fact,
-    )
-    await send_safe_html(message, post_text, reply_markup=main_menu)
-
-
-@dp.message(F.text.in_([label for _, label in NEWS_TYPES]))
-async def choose_news(message: Message):
-    await register_user(message.from_user.id, message.from_user.full_name, message.from_user.username or "")
-    code_map = {label: code for code, label in NEWS_TYPES}
-    code = code_map[message.text]
-    await send_safe_html(
-        message,
-        f"<b>{html.escape(message.text)}</b> bo‘yicha <b>necha yillik tarixni</b> ko‘rmoqchisiz?",
-        reply_markup=years_kb(code),
-    )
-
-
-@dp.callback_query(F.data.startswith("yrs:"))
-async def send_history(callback: CallbackQuery):
-    _, code, yrs = callback.data.split(":")
-    now_year = datetime.now(UZ_TZ).year
-    years_back = None if yrs == "all" else int(yrs)
-    rows = await get_history(code, years_back=years_back, current_year=now_year)
-    await callback.answer()
-
-    if not rows:
-        period_lbl = "barcha" if years_back is None else f"{years_back} yillik"
-        await send_safe_html(
-            callback.message,
-            f"<b>{html.escape(code)}</b> ({period_lbl}) bo‘yicha hali yozuv yo‘q. Tekshirish uchun <code>/addtest</code> bosing.",
-            reply_markup=main_menu,
-        )
-        return
-
-    moves_pips = [r.get("move_pips") or (r["move_pts"] * 10) for r in rows]
-    otkats_pips = [r.get("otkat_pips") or (r["otkat_pts"] * 10) for r in rows]
-
-    avg_move = sum(moves_pips) / len(moves_pips)
-    avg_otkat = sum(otkats_pips) / len(otkats_pips)
-    max_move = max(moves_pips)
-    up_cnt = sum(1 for r in rows if r["direction"] == "▲")
-    dn_cnt = len(rows) - up_cnt
-    otkat_pct = (avg_otkat / avg_move * 100.0) if avg_move > 0 else 0.0
-
-    period_txt = "barcha tarix" if years_back is None else f"{years_back} yillik tarix"
-    header = (
-        f"📜 <b>XAU/USD — {html.escape(code)} ({period_txt})</b>\n"
-        f"• Holatlar: <b>{len(rows)} ta</b>\n"
-        f"• O‘rtacha yurish: <b>{avg_move:.1f} pips</b> | Eng kuchli: <b>{max_move:.1f} pips</b>\n"
-        f"• O‘rtacha otkat: <b>{avg_otkat:.1f} pips ({otkat_pct:.1f}%)</b>\n"
-        f"• Yo‘nalish: <b>{up_cnt} BUY ▲ / {dn_cnt} SELL ▼</b>\n\n"
-    )
-
-    items = []
-    for idx, r in enumerate(rows[:15], start=1):
-        sp = r.get("start_price") or r["price"]
-        ep = r.get("end_price") or (sp + r["move_pts"] if r["direction"] == "▲" else sp - r["move_pts"])
-        mp = r.get("move_pips") or (r["move_pts"] * 10)
-        of = r.get("otkat_from") or ep
-        ot = r.get("otkat_to") or (of - r["otkat_pts"] if r["direction"] == "▲" else of + r["otkat_pts"])
-        op = r.get("otkat_pips") or (r["otkat_pts"] * 10)
-
-        line = (
-            f"{idx}. <b>{html.escape(str(r['event_date']))}</b> {html.escape(str(r['direction']))}\n"
-            f"   • Yurish: <b>{mp:.1f} pips</b> (<code>{sp:.2f}</code> ➔ <code>{ep:.2f}</code>)\n"
-            f"   • Otkat: <b>{op:.1f} pips</b> (<code>{of:.2f}</code> ➔ <code>{ot:.2f}</code>)"
-        )
-        if r.get("fact_reason"):
-            short_fact = r["fact_reason"].split("\n")[0][:140]
-            line += f"\n   • Sabab: <i>{short_fact}</i>"
-        items.append(line)
-
-    await send_safe_html(callback.message, header + "\n\n".join(items), reply_markup=main_menu)
-
-
-class ForecastState(StatesGroup):
-    waiting_code = State()
-
-
-@dp.message(F.text == "🔮 Yangilik Taxmini (AI)")
-async def forecast_menu(message: Message, state: FSMContext):
-    kb = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(text="CPI", callback_data="fc:CPI"),
-                InlineKeyboardButton(text="NFP", callback_data="fc:NFP"),
-                InlineKeyboardButton(text="FOMC", callback_data="fc:FOMC"),
-            ],
-            [
-                InlineKeyboardButton(text="PPI", callback_data="fc:PPI"),
-                InlineKeyboardButton(text="CORE_CPI", callback_data="fc:CORE_CPI"),
-                InlineKeyboardButton(text="GDP", callback_data="fc:GDP"),
-            ],
-        ]
-    )
-    await state.set_state(ForecastState.waiting_code)
-    await send_safe_html(message, "Qaysi yangilik bo‘yicha AI taxmin chiqaray?", reply_markup=kb)
-
-
-@dp.callback_query(F.data.startswith("fc:"))
-async def forecast_result(callback: CallbackQuery, state: FSMContext):
-    code = callback.data.split(":")[1]
-    await state.clear()
-    await callback.answer()
-    wait = await callback.message.answer(f"⏳ {html.escape(code)} bo‘yicha AI taxmin va kutilayotgan vaziyat tayyorlanmoqda...")
-    rows = await get_history(code, years_back=5, current_year=datetime.now(UZ_TZ).year)
-    text = await forecast_event(code, rows)
-    try:
-        await wait.edit_text(text, parse_mode="HTML")
-    except Exception:
-        await wait.delete()
-        await send_safe_html(callback.message, text, reply_markup=main_menu)
-
-
-@dp.message(F.text == "❓ Yordam / Savol berish")
-async def help_prompt(message: Message):
-    await send_safe_html(
-        message,
-        "💬 <b>Istalgan savolingizni yozib yuboring!</b>\n\n"
-        "Masalan:\n"
-        "• <i>Bugun qaysi muhim yangiliklar bor?</i>\n"
-        "• <i>Oxirgi CPI da oltin necha pips yurdi va nega?</i>\n"
-        "• <i>NFP da lot va Stop-Loss qanday qo‘yiladi?</i>\n\n"
-        "Men sizga 24/7 uzluksiz va aniq javob beraman.",
-        reply_markup=main_menu,
-    )
-
-
-@dp.message()
-async def qa_handler(message: Message):
-    if not message.text:
-        return
-    await register_user(message.from_user.id, message.from_user.full_name, message.from_user.username or "")
-    wait = await message.answer("⏳ Javob tayyorlanmoqda...")
-    rows = await get_recent_all_history(limit=20)
-    upcoming = await get_upcoming_news(limit=10)
-    ans = await ask_question(message.text.strip(), rows, upcoming)
-    try:
-        await wait.edit_text(ans, parse_mode="HTML")
-    except Exception:
-        await wait.delete()
-        await send_safe_html(message, ans, reply_markup=main_menu)
-
-
-
-
-async def init_extra_tables():
-    async with aiosqlite.connect(DB_NAME) as db:
-        await db.execute(
-            """
-            CREATE TABLE IF NOT EXISTS daily_gold_signals (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                created_at TEXT NOT NULL,
-                direction TEXT NOT NULL,
-                ref_price REAL DEFAULT 0.0,
-                entry_zone TEXT NOT NULL,
-                exit_zone TEXT NOT NULL,
-                stop_zone TEXT NOT NULL,
-                expected_pips TEXT NOT NULL,
-                reason_text TEXT NOT NULL
-            )
-            """
-        )
-        await db.commit()
-
-
-async def save_daily_signal(
-    created_at: str,
-    direction: str,
-    ref_price: float,
-    entry_zone: str,
-    exit_zone: str,
-    stop_zone: str,
-    expected_pips: str,
-    reason_text: str,
-):
-    async with aiosqlite.connect(DB_NAME) as db:
-        await db.execute(
-            """
-            INSERT INTO daily_gold_signals (
-                created_at, direction, ref_price, entry_zone,
-                exit_zone, stop_zone, expected_pips, reason_text
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                created_at,
-                direction,
-                ref_price,
-                entry_zone,
-                exit_zone,
-                stop_zone,
-                expected_pips,
-                reason_text,
-            ),
-        )
-        await db.commit()
-
-
-async def get_recent_signals(limit: int = 5) -> list[dict]:
-    async with aiosqlite.connect(DB_NAME) as db:
-        db.row_factory = aiosqlite.Row
-        cursor = await db.execute(
-            "SELECT * FROM daily_gold_signals ORDER BY id DESC LIMIT ?",
-            (limit,),
-        )
-        rows = await cursor.fetchall()
-        return [dict(r) for r in rows]
-
-
 def _build_fallback_signal(rows: list[dict], upcoming: list[dict]) -> dict:
     base = 2000.0
     if rows:
@@ -1259,8 +560,8 @@ def _build_fallback_signal(rows: list[dict], upcoming: list[dict]) -> dict:
         "stop_zone": f"{s1:.2f} - {s2:.2f}",
         "expected_pips": "150 - 200 pips",
         "reason_text": (
-            f"1. Yuqori likvidlik zonasidan ({e1:.2f}-{e2:.2f}) qisqa muddatli otkat va sotuvchilar bosimi kutilmoqda.\n"
-            f"2. Kichik Stop-Loss ({s1:.2f}-{s2:.2f}) bilan risk cheklangan holda 150-200 pips lik impuls maqsad qilingan.\n"
+            f"1. Yuqori likvidlik zonasidan ({e1:.2f} – {e2:.2f}) qisqa muddatli otkat va sotuvchilar bosimi kutilmoqda.\n"
+            f"2. Kichik Stop-Loss ({s1:.2f} – {s2:.2f}) bilan risk cheklangan holda 150–200 pips lik impuls maqsad qilingan.\n"
             f"3. Bozor va iqtisodiy fon: {up_txt} hamda USD sessiya volatilligi hisobga olindi."
         ),
     }
@@ -1341,15 +642,16 @@ async def generate_daily_gold_signal(rows: list[dict], upcoming: list[dict]) -> 
 
 def format_daily_gold_signal_msg(sig: dict) -> str:
     return (
-        f"🎯 <b>XAU/USD KUNLIK BOZOR MOMENTI (150–200 PIPS)</b>\n"
+        f"🥇 <b>XAU/USD (OLTIN) — KUNLIK SIGNAL (150–200 PIPS)</b> 🚩🚩🚩\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"• Yo‘nalish: <b>{html.escape(sig['direction'])}</b>\n"
         f"• Kirish zonasi: <code>{html.escape(sig['entry_zone'])}</code>\n"
-        f"• Chiqish zonasi: <code>{html.escape(sig['exit_zone'])}</code>\n"
-        f"• Kichik Stop-Loss: <code>{html.escape(sig['stop_zone'])}</code>\n"
-        f"• Kutilayotgan harakat: <b>{html.escape(sig['expected_pips'])}</b>\n\n"
+        f"• Chiqish zonasi (TP): <code>{html.escape(sig['exit_zone'])}</code>\n"
+        f"• Kichik Stop-Loss (SL): <code>{html.escape(sig['stop_zone'])}</code>\n"
+        f"• Kutilayotgan harakat: <b>{html.escape(sig['expected_pips'])}</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
         f"📌 <b>Bozor va iqtisodiyot tahlili:</b>\n{sig['reason_text']}\n\n"
-        f"<i>Eslatma: Bu tahliliy signal, riskni boshqaring va Stop-Loss qo‘ying.</i>"
+        f"<i>⚠️ Riskni boshqaring va kichik Stop-Loss bilan kiring.</i>"
     )
 
 
@@ -1384,10 +686,545 @@ async def run_and_send_daily_signal(target_message: Message | None = None, send_
             await broadcast_message(msg, only_opted_in=False)
 
 
+# ================= FOREX FACTORY KALENDAR PARSER =================
+def classify_news_code(title: str) -> str | None:
+    t = title.lower()
+    if "core cpi" in t:
+        return "CORE_CPI"
+    if "cpi" in t or "consumer price" in t:
+        return "CPI"
+    if "non-farm" in t or "nonfarm" in t or "nfp" in t:
+        return "NFP"
+    if "fomc" in t or "federal funds rate" in t or "powell" in t:
+        return "FOMC"
+    if "ppi" in t or "producer price" in t:
+        return "PPI"
+    if "gdp" in t:
+        return "GDP"
+    return None
+
+
+def parse_ff_time_to_uz(date_str: str, time_str: str) -> datetime | None:
+    try:
+        clean_time = time_str.strip().lower()
+        if not clean_time or "day" in clean_time or "tentative" in clean_time:
+            return None
+        dt_ny = datetime.strptime(f"{date_str} {clean_time}", "%Y-%m-%d %I:%M%p").replace(tzinfo=NY_TZ)
+        return dt_ny.astimezone(UZ_TZ)
+    except Exception:
+        return None
+
+
+async def fetch_forexfactory_week() -> list[dict]:
+    events: list[dict] = []
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/125.0 Safari/537.36",
+        "Accept": "application/json, text/html;q=0.9,*/*;q=0.8",
+    }
+
+    json_url = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+    try:
+        async with aiohttp.ClientSession(headers=headers) as session:
+            async with session.get(json_url, timeout=15) as resp:
+                if resp.status == 200:
+                    data = await resp.json(content_type=None)
+                    for item in data:
+                        if str(item.get("country", "")).upper() != "USD":
+                            continue
+                        impact = str(item.get("impact", "")).strip()
+                        title = str(item.get("title", "")).strip()
+                        code = classify_news_code(title)
+                        if impact not in ("High", "Medium", "Low") and not code:
+                            continue
+                        raw_date = str(item.get("date", ""))
+                        if not raw_date:
+                            continue
+                        try:
+                            dt_parsed = datetime.fromisoformat(raw_date)
+                            dt_uz = dt_parsed.astimezone(UZ_TZ)
+                        except Exception:
+                            continue
+
+                        news_code = code or "USD_NEWS"
+                        uid = f"{dt_uz.strftime('%Y%m%d_%H%M')}_{news_code}_{title[:20]}"
+                        events.append(
+                            {
+                                "event_uid": uid,
+                                "news_code": news_code,
+                                "title": title,
+                                "currency": "USD",
+                                "impact": impact or "Medium",
+                                "event_dt_uz": dt_uz.strftime("%Y-%m-%d %H:%M"),
+                                "forecast_val": str(item.get("forecast") or "").strip(),
+                                "previous_val": str(item.get("previous") or "").strip(),
+                                "actual_val": str(item.get("actual") or "").strip(),
+                            }
+                        )
+                    if events:
+                        return events
+    except Exception:
+        pass
+
+    cal_url = "https://www.forexfactory.com/calendar?week=this"
+    try:
+        async with aiohttp.ClientSession(headers=headers) as session:
+            async with session.get(cal_url, timeout=15) as resp:
+                if resp.status != 200:
+                    return events
+                page_html = await resp.text()
+                soup = BeautifulSoup(page_html, "html.parser")
+                current_date = datetime.now(NY_TZ).strftime("%Y-%m-%d")
+                current_time = ""
+
+                for row in soup.select("tr.calendar__row"):
+                    date_cell = row.select_one("td.calendar__date")
+                    if date_cell and date_cell.get_text(strip=True):
+                        raw_d = date_cell.get_text(" ", strip=True)
+                        try:
+                            parts = raw_d.split()
+                            if len(parts) >= 3:
+                                parsed_d = datetime.strptime(
+                                    f"{parts[1]} {parts[2]} {datetime.now(NY_TZ).year}", "%b %d %Y"
+                                )
+                                current_date = parsed_d.strftime("%Y-%m-%d")
+                        except Exception:
+                            pass
+
+                    time_cell = row.select_one("td.calendar__time")
+                    if time_cell and time_cell.get_text(strip=True):
+                        current_time = time_cell.get_text(strip=True)
+
+                    curr_cell = row.select_one("td.calendar__currency")
+                    currency = curr_cell.get_text(strip=True) if curr_cell else ""
+                    if currency != "USD":
+                        continue
+
+                    impact_span = row.select_one("td.calendar__impact span")
+                    impact_cls = " ".join(impact_span.get("class", [])) if impact_span else ""
+                    impact = "High" if "red" in impact_cls else ("Medium" if "ora" in impact_cls else "Low")
+
+                    title_cell = row.select_one("td.calendar__event")
+                    title = title_cell.get_text(strip=True) if title_cell else ""
+                    code = classify_news_code(title)
+                    if impact not in ("High", "Medium", "Low") and not code:
+                        continue
+
+                    dt_uz = parse_ff_time_to_uz(current_date, current_time)
+                    if not dt_uz:
+                        continue
+
+                    actual_cell = row.select_one("td.calendar__actual")
+                    forecast_cell = row.select_one("td.calendar__forecast")
+                    prev_cell = row.select_one("td.calendar__previous")
+
+                    news_code = code or "USD_NEWS"
+                    uid = f"{dt_uz.strftime('%Y%m%d_%H%M')}_{news_code}_{title[:20]}"
+                    events.append(
+                        {
+                            "event_uid": uid,
+                            "news_code": news_code,
+                            "title": title,
+                            "currency": "USD",
+                            "impact": impact,
+                            "event_dt_uz": dt_uz.strftime("%Y-%m-%d %H:%M"),
+                            "forecast_val": forecast_cell.get_text(strip=True) if forecast_cell else "",
+                            "previous_val": prev_cell.get_text(strip=True) if prev_cell else "",
+                            "actual_val": actual_cell.get_text(strip=True) if actual_cell else "",
+                        }
+                    )
+    except Exception:
+        pass
+
+    return events
+
+
+async def sync_calendar_and_notify(announce_weekly: bool = False):
+    events = await fetch_forexfactory_week()
+    if not events:
+        return 0
+
+    new_events = []
+    async with aiosqlite.connect(DB_NAME) as db:
+        for ev in events:
+            cursor = await db.execute(
+                "SELECT id FROM scheduled_news WHERE event_uid = ?",
+                (ev["event_uid"],),
+            )
+            existing = await cursor.fetchone()
+            if not existing:
+                await db.execute(
+                    """
+                    INSERT INTO scheduled_news (
+                        event_uid, news_code, title, currency, impact,
+                        event_dt_uz, forecast_val, previous_val, actual_val
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        ev["event_uid"],
+                        ev["news_code"],
+                        ev["title"],
+                        ev["currency"],
+                        ev["impact"],
+                        ev["event_dt_uz"],
+                        ev["forecast_val"],
+                        ev["previous_val"],
+                        ev["actual_val"],
+                    ),
+                )
+                if ev["impact"] in ("High", "Medium") or ev["news_code"] in ("CPI", "NFP", "FOMC", "PPI", "CORE_CPI", "GDP"):
+                    new_events.append(ev)
+            else:
+                await db.execute(
+                    """
+                    UPDATE scheduled_news
+                    SET forecast_val = COALESCE(NULLIF(?, ''), forecast_val),
+                        previous_val = COALESCE(NULLIF(?, ''), previous_val),
+                        actual_val = COALESCE(NULLIF(?, ''), actual_val)
+                    WHERE event_uid = ?
+                    """,
+                    (ev["forecast_val"], ev["previous_val"], ev["actual_val"], ev["event_uid"]),
+                )
+        await db.commit()
+
+    if announce_weekly and new_events:
+        lines = [
+            "🥇 <b>XAU/USD (OLTIN) — HAFTALIK IQTISODIY KALENDAR</b>",
+            "🕒 <i>Toshkent vaqti bilan</i>",
+            "🚩🚩🚩 Kuchli  •  🟢🟢 O‘rtacha  •  🏳️ 1-darajali",
+            "━━━━━━━━━━━━━━━━━━━━",
+        ]
+        for idx, ev in enumerate(new_events[:18], start=1):
+            dt_obj = datetime.strptime(ev["event_dt_uz"], "%Y-%m-%d %H:%M")
+            flags = get_impact_flags(ev.get("impact", ""), ev.get("news_code", ""))
+            lines.append(
+                f"{idx}. {flags} <b>{dt_obj.strftime('%d.%m | %H:%M')}</b> — <b>{html.escape(ev['title'])}</b>\n"
+                f"     📊 Kutilmoqda: <code>{html.escape(ev['forecast_val'] or '-')}</code>  |  Avvalgi: <code>{html.escape(ev['previous_val'] or '-')}</code>"
+            )
+        lines.append("━━━━━━━━━━━━━━━━━━━━")
+        lines.append(
+            "🔔 Yangilikka <b>1 soat</b> qolganda ogohlantirish, <b>5 va 3 daqiqa</b> qolganda esa "
+            "eng yuqori ehtimolli <b>BUY / SELL</b> signali yuboriladi!"
+        )
+        await broadcast_message("\n".join(lines), only_opted_in=False, reply_markup=consent_inline_kb(False))
+
+    return len(new_events)
+
+
+async def get_upcoming_news(limit: int = 18) -> list[dict]:
+    now_str = (datetime.now(UZ_TZ) - timedelta(minutes=15)).strftime("%Y-%m-%d %H:%M")
+    async with aiosqlite.connect(DB_NAME) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            """
+            SELECT * FROM scheduled_news
+            WHERE event_dt_uz >= ?
+            ORDER BY event_dt_uz ASC
+            LIMIT ?
+            """,
+            (now_str, limit),
+        )
+        rows = await cursor.fetchall()
+        return [dict(r) for r in rows]
+
+
+# ================= AVTOMATIK OGOHLANTIRISH VA SIGNAL SCHEDULER =================
+async def check_upcoming_alerts():
+    now_uz = datetime.now(UZ_TZ)
+    upcoming = await get_upcoming_news(limit=25)
+
+    for ev in upcoming:
+        try:
+            ev_dt = datetime.strptime(ev["event_dt_uz"], "%Y-%m-%d %H:%M").replace(tzinfo=UZ_TZ)
+        except Exception:
+            continue
+
+        diff_minutes = (ev_dt - now_uz).total_seconds() / 60.0
+        time_hm = ev_dt.strftime("%H:%M")
+        flags = get_impact_flags(ev.get("impact", ""), ev.get("news_code", ""))
+
+        # 1) 1 soat qolganda ogohlantirish + rozilik taklifi
+        if 55 <= diff_minutes <= 65 and int(ev["warned_1h"]) == 0:
+            async with aiosqlite.connect(DB_NAME) as db:
+                await db.execute("UPDATE scheduled_news SET warned_1h = 1 WHERE id = ?", (ev["id"],))
+                await db.commit()
+
+            msg = (
+                f"🥇 <b>XAU/USD (OLTIN) — YANGILIK OGOHLANTIRISHI</b> {flags}\n"
+                f"━━━━━━━━━━━━━━━━━━━━\n"
+                f"⏰ Bugun soat <b>{time_hm}</b> da <b>{html.escape(ev['title'])}</b> chiqishiga <b>1 soat</b> qoldi!\n"
+                f"• Kutilmoqda (Forecast): <code>{html.escape(ev['forecast_val'] or 'Noma’lum')}</code>\n"
+                f"• Avvalgi (Previous): <code>{html.escape(ev['previous_val'] or 'Noma’lum')}</code>\n\n"
+                f"💡 <i>Xohlasangiz, sizga o‘zimning natijamni va kutilayotgan vaziyat haqida batafsil aytib beraman. "
+                f"Har qanday vaziyatda va yangiliklarda tezkor xabar olish uchun quyidagi tugma orqali rozilik bering (✅):</i>"
+            )
+            await broadcast_message(msg, only_opted_in=False, reply_markup=consent_inline_kb(False))
+
+        # 2) 5 daqiqa qolganda ehtimoli yuqori BUY/SELL signal
+        elif 4.0 <= diff_minutes <= 5.5 and int(ev["signaled_5m"]) == 0:
+            async with aiosqlite.connect(DB_NAME) as db:
+                await db.execute("UPDATE scheduled_news SET signaled_5m = 1 WHERE id = ?", (ev["id"],))
+                await db.commit()
+
+            rows = await get_history(ev["news_code"], years_back=5, current_year=now_uz.year)
+            ai_sig = await generate_pre_news_signal(
+                news_code=ev["news_code"],
+                title=ev["title"],
+                minutes_left=5,
+                forecast_val=ev["forecast_val"],
+                previous_val=ev["previous_val"],
+                rows=rows,
+            )
+            header = (
+                f"🥇 <b>XAU/USD SIGNAL | 5 DAQIQA QOLDI</b> {flags}\n"
+                f"📌 <b>{html.escape(ev['title'])} ({time_hm})</b>\n"
+                f"━━━━━━━━━━━━━━━━━━━━\n"
+            )
+            await broadcast_message(header + ai_sig, only_opted_in=False)
+
+        # 3) 3 daqiqa qolganda yakuniy BUY/SELL signal
+        elif 2.0 <= diff_minutes <= 3.5 and int(ev["signaled_3m"]) == 0:
+            async with aiosqlite.connect(DB_NAME) as db:
+                await db.execute("UPDATE scheduled_news SET signaled_3m = 1 WHERE id = ?", (ev["id"],))
+                await db.commit()
+
+            rows = await get_history(ev["news_code"], years_back=5, current_year=now_uz.year)
+            ai_sig = await generate_pre_news_signal(
+                news_code=ev["news_code"],
+                title=ev["title"],
+                minutes_left=3,
+                forecast_val=ev["forecast_val"],
+                previous_val=ev["previous_val"],
+                rows=rows,
+            )
+            header = (
+                f"🥇 <b>XAU/USD YAKUNIY SIGNAL | 3 DAQIQA QOLDI</b> {flags}\n"
+                f"📌 <b>{html.escape(ev['title'])} ({time_hm})</b>\n"
+                f"━━━━━━━━━━━━━━━━━━━━\n"
+            )
+            await broadcast_message(header + ai_sig, only_opted_in=False)
+
+
+# ================= KLAVIATURA VA TUGMALAR =================
+main_menu = ReplyKeyboardMarkup(
+    keyboard=[
+        [KeyboardButton(text="📊 CPI (Infilyatsiya)"), KeyboardButton(text="👥 NFP (Mehnat bozori)")],
+        [KeyboardButton(text="🏦 FOMC / Stavka"), KeyboardButton(text="🏭 PPI")],
+        [KeyboardButton(text="📈 Core CPI"), KeyboardButton(text="🌍 GDP (YaIM)")],
+        [KeyboardButton(text="🎯 Kunlik Gold Signali"), KeyboardButton(text="📅 Haftalik Yangiliklar")],
+        [KeyboardButton(text="🔮 Yangilik Taxmini (AI)")],
+        [KeyboardButton(text="✅ Xabarlarga Rozilik / Holat"), KeyboardButton(text="❓ Yordam / Savol berish")],
+    ],
+    resize_keyboard=True,
+    is_persistent=True,
+)
+
+
+def consent_inline_kb(opted_in: bool) -> InlineKeyboardMarkup:
+    if opted_in:
+        return InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="✅ Rozilik berilgan (Ptichka yoqilgan)", callback_data="optin:off")],
+                [InlineKeyboardButton(text="🔮 Hozirgi kutilayotgan vaziyatni ko‘rish", callback_data="fc:CPI")],
+            ]
+        )
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="☑️ Ha, roziman (Ptichka qo‘yish)", callback_data="optin:on")],
+            [InlineKeyboardButton(text="🔮 Kutilayotgan vaziyatni ko‘rish", callback_data="fc:CPI")],
+        ]
+    )
+
+
+def years_kb(code: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="1 yillik", callback_data=f"yrs:{code}:1"),
+                InlineKeyboardButton(text="2 yillik", callback_data=f"yrs:{code}:2"),
+            ],
+            [
+                InlineKeyboardButton(text="3 yillik", callback_data=f"yrs:{code}:3"),
+                InlineKeyboardButton(text="5 yillik", callback_data=f"yrs:{code}:5"),
+            ],
+            [
+                InlineKeyboardButton(text="🗂 Barcha tarix", callback_data=f"yrs:{code}:all"),
+            ],
+        ]
+    )
+
+
+def format_event_post(
+    news_code: str,
+    event_date: str,
+    direction: str,
+    start_price: float,
+    end_price: float,
+    move_pips: float,
+    otkat_from: float,
+    otkat_to: float,
+    otkat_pips: float,
+    actual_val: str = "",
+    forecast_val: str = "",
+    previous_val: str = "",
+    fact_reason: str = "",
+) -> str:
+    dir_badge = "BUY ▲ (Tepaga)" if direction == "▲" else "SELL ▼ (Pastga)"
+    flags = get_impact_flags("High", news_code)
+    lines = [
+        f"🥇 <b>XAU/USD (OLTIN) — {html.escape(news_code)} NATIJASI ({html.escape(event_date)})</b> {flags}",
+        "━━━━━━━━━━━━━━━━━━━━",
+        f"• Yo‘nalish: <b>{dir_badge}</b>",
+        f"• Asosiy harakat: <b>{move_pips:.1f} pips</b> (<code>{start_price:.2f}</code> ➔ <code>{end_price:.2f}</code>)",
+        f"• Otkat (qaytish): <b>{otkat_pips:.1f} pips</b> (<code>{otkat_from:.2f}</code> ➔ <code>{otkat_to:.2f}</code>)",
+    ]
+    if actual_val or forecast_val or previous_val:
+        lines.append(
+            f"• Raqamlar: Actual: <code>{html.escape(actual_val or '-')}</code> | "
+            f"Forecast: <code>{html.escape(forecast_val or '-')}</code> | "
+            f"Previous: <code>{html.escape(previous_val or '-')}</code>"
+        )
+    if fact_reason:
+        lines.append(f"\n📌 <b>Nima sababdan bunday bo‘ldi (Faktlar):</b>\n{fact_reason}")
+    return "\n".join(lines)
+
+
+# ================= HANDLERS =================
+@dp.message(CommandStart())
+async def cmd_start(message: Message, state: FSMContext):
+    await state.clear()
+    await register_user(
+        message.from_user.id,
+        full_name=message.from_user.full_name,
+        username=message.from_user.username or "",
+    )
+    opted = await get_user_optin(message.from_user.id)
+
+    welcome = (
+        f"Assalomu alaykum, <b>{html.escape(message.from_user.first_name or 'Do‘st')}</b>!\n"
+        f"🥇 <b>XAU/USD (OLTIN) — CPI & Makro Tahlil Bot</b>iga xush kelibsiz.\n\n"
+        f"Xohlasangiz, sizga o‘zimning natijamni va kutilayotgan vaziyat haqida batafsil aytib beraman.\n"
+        f"Har qanday vaziyatda va muhim yangiliklarda (1 soat oldin ogohlantirish, 5 va 3 daqiqa qolganda BUY/SELL signali hamda kunlik 150–200 pips momentlar) "
+        f"xabar olish uchun quyidagi tugma orqali <b>rozilik bering (ptichka qo‘ying)</b> 👇"
+    )
+    await send_safe_html(message, welcome, reply_markup=main_menu)
+    await send_safe_html(
+        message,
+        "🔔 <b>Bildirishnomalar va shaxsiy natijalar roziligi:</b>",
+        reply_markup=consent_inline_kb(bool(opted)),
+    )
+
+
+@dp.message(Command("stat"))
+async def cmd_stat(message: Message):
+    await register_user(message.from_user.id, message.from_user.full_name, message.from_user.username or "")
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="📊 CPI", callback_data="yrs:CPI:all"),
+                InlineKeyboardButton(text="👥 NFP", callback_data="yrs:NFP:all"),
+                InlineKeyboardButton(text="🏦 FOMC", callback_data="yrs:FOMC:all"),
+            ],
+            [
+                InlineKeyboardButton(text="🏭 PPI", callback_data="yrs:PPI:all"),
+                InlineKeyboardButton(text="📈 Core CPI", callback_data="yrs:CORE_CPI:all"),
+                InlineKeyboardButton(text="🌍 GDP", callback_data="yrs:GDP:all"),
+            ],
+        ]
+    )
+    await send_safe_html(
+        message,
+        "🥇 <b>XAU/USD (OLTIN) — STATISTIKA VA TARIX</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "Qaysi yangilik bo‘yicha statistika (pips, narx oralig‘i, otkat va sabablar) ni ko‘rmoqchisiz?",
+        reply_markup=kb,
+    )
+
+
+@dp.message(F.text == "✅ Xabarlarga Rozilik / Holat")
+async def consent_menu(message: Message):
+    await register_user(
+        message.from_user.id,
+        full_name=message.from_user.full_name,
+        username=message.from_user.username or "",
+    )
+    opted = await get_user_optin(message.from_user.id)
+    status_txt = "✅ <b>Siz rozilik bergansiz (ptichka yoqilgan).</b>" if opted else "☑️ <b>Hali rozilik belgilanmagan.</b>"
+    await send_safe_html(
+        message,
+        f"{status_txt}\n\n"
+        f"Xohlasangiz, sizga o‘zimning natijamni va kutilayotgan vaziyat haqida aytib beraman. "
+        f"Har qanday vaziyatda va yangiliklarda xabar yuborishim uchun quyidan holatni tanlang:",
+        reply_markup=consent_inline_kb(bool(opted)),
+    )
+
+
+@dp.callback_query(F.data.startswith("optin:"))
+async def toggle_optin(callback: CallbackQuery):
+    action = callback.data.split(":")[1]
+    await register_user(
+        callback.from_user.id,
+        full_name=callback.from_user.full_name,
+        username=callback.from_user.username or "",
+    )
+    new_val = 1 if action == "on" else 0
+    await set_user_optin(callback.from_user.id, new_val)
+    await callback.answer("Saqlandi!")
+
+    if new_val == 1:
+        text = (
+            "✅ <b>Roziligingiz qabul qilindi! (Ptichka qo‘yildi)</b>\n\n"
+            "Endi sizga har qanday vaziyatda, haftalik muhim yangiliklarda, 1 soat oldingi ogohlantirishlarda, "
+            "5 va 3 daqiqa qolgandagi BUY/SELL signallarida hamda kunlik 150–200 pips momentlarda uzluksiz xabar yuborib boraman."
+        )
+    else:
+        text = "☑️ Shaxsiy qo‘shimcha bildirishnomalar o‘chirildi. Istalgan vaqtda qayta yoqishingiz mumkin."
+
+    try:
+        await callback.message.edit_text(text, parse_mode="HTML", reply_markup=consent_inline_kb(bool(new_val)))
+    except Exception:
+        await send_safe_html(callback.message, text, reply_markup=consent_inline_kb(bool(new_val)))
+
+
+@dp.message(Command("news"))
+@dp.message(F.text == "📅 Haftalik Yangiliklar")
+async def weekly_news_handler(message: Message):
+    await register_user(message.from_user.id, message.from_user.full_name, message.from_user.username or "")
+    wait = await message.answer("⏳ 🥇 XAU/USD uchun haftalik kalendar yuklanmoqda...")
+    await sync_calendar_and_notify(announce_weekly=False)
+    upcoming = await get_upcoming_news(limit=18)
+
+    if not upcoming:
+        txt = "🥇 <b>XAU/USD</b> — Hozircha bu hafta uchun yaqinlashayotgan muhim USD yangiliklari topilmadi. Keyinroq qayta tekshiring."
+    else:
+        lines = [
+            "🥇 <b>XAU/USD (OLTIN) — BU HAFTADAGI YANGILIKLAR</b>",
+            "🕒 <i>Toshkent vaqti bilan</i>",
+            "🚩🚩🚩 Kuchli  •  🟢🟢 O‘rtacha  •  🏳️ 1-darajali",
+            "━━━━━━━━━━━━━━━━━━━━",
+        ]
+        for idx, ev in enumerate(upcoming, start=1):
+            dt_obj = datetime.strptime(ev["event_dt_uz"], "%Y-%m-%d %H:%M")
+            flags = get_impact_flags(ev.get("impact", ""), ev.get("news_code", ""))
+            lines.append(
+                f"{idx}. {flags} <b>{dt_obj.strftime('%d.%m | %H:%M')}</b> — <b>{html.escape(ev['title'])}</b>\n"
+                f"     📊 Kutilmoqda: <code>{html.escape(ev['forecast_val'] or '-')}</code>  |  Avvalgi: <code>{html.escape(ev['previous_val'] or '-')}</code>"
+            )
+        lines.append("━━━━━━━━━━━━━━━━━━━━")
+        lines.append("💡 <i>Har bir yangilikdan 1 soat oldin ogohlantirish, 5 va 3 daqiqa qolganda esa BUY/SELL signali keladi.</i>")
+        txt = "\n".join(lines)
+
+    try:
+        await wait.edit_text(txt, parse_mode="HTML")
+    except Exception:
+        await wait.delete()
+        await send_safe_html(message, txt, reply_markup=main_menu)
+
+
 @dp.message(F.text == "🎯 Kunlik Gold Signali")
 async def daily_signal_btn(message: Message):
     await register_user(message.from_user.id, message.from_user.full_name, message.from_user.username or "")
-    wait = await message.answer("⏳ Bozor va iqtisodiyot tahlil qilinib, 150-200 pips lik moment aniqlanmoqda...")
+    wait = await message.answer("⏳ 🥇 Bozor va iqtisodiyot tahlil qilinib, 150–200 pips lik moment aniqlanmoqda...")
     await run_and_send_daily_signal(target_message=None, send_to_subscribers=False)
     recent = await get_recent_signals(limit=1)
     try:
@@ -1401,7 +1238,7 @@ async def daily_signal_btn(message: Message):
 @dp.message(Command("signal"))
 async def cmd_signal(message: Message):
     await register_user(message.from_user.id, message.from_user.full_name, message.from_user.username or "")
-    wait = await message.answer("⏳ Obunachilar uchun kunlik Gold signali tayyorlanmoqda...")
+    wait = await message.answer("⏳ 🥇 Obunachilar uchun kunlik Gold signali tayyorlanmoqda...")
     await run_and_send_daily_signal(target_message=None, send_to_subscribers=True)
     recent = await get_recent_signals(limit=1)
     try:
@@ -1414,6 +1251,223 @@ async def cmd_signal(message: Message):
             "✅ Signal tayyorlandi va obunachilarga yuborildi:\n\n" + format_daily_gold_signal_msg(recent[0]),
             reply_markup=main_menu,
         )
+
+
+@dp.message(Command("sync"))
+async def cmd_sync(message: Message):
+    cnt = await sync_calendar_and_notify(announce_weekly=True)
+    await send_safe_html(
+        message,
+        f"✅ Kalendar yangilandi. Yangi qo‘shilgan yangiliklar: <b>{cnt} ta</b>.",
+        reply_markup=main_menu,
+    )
+
+
+@dp.message(Command("addtest"))
+async def cmd_addtest(message: Message):
+    now = datetime.now(UZ_TZ)
+    start_p = 2680.50
+    end_p = 2695.50
+    move_pips = 150.0
+    otkat_from = 2695.50
+    otkat_to = 2688.00
+    otkat_pips = 75.0
+
+    fact = await generate_fact_reason(
+        news_code="CPI",
+        direction="▲",
+        start_price=start_p,
+        end_price=end_p,
+        move_pips=move_pips,
+        otkat_from=otkat_from,
+        otkat_to=otkat_to,
+        otkat_pips=otkat_pips,
+        actual_val="2.9%",
+        forecast_val="3.1%",
+        previous_val="3.1%",
+    )
+
+    await add_event(
+        news_code="CPI",
+        event_date=now.strftime("%Y-%m-%d"),
+        year=now.year,
+        price=start_p,
+        start_price=start_p,
+        end_price=end_p,
+        otkat_from=otkat_from,
+        otkat_to=otkat_to,
+        direction="▲",
+        move_pts=15.0,
+        move_pips=move_pips,
+        otkat_pts=7.5,
+        otkat_pips=otkat_pips,
+        actual_val="2.9%",
+        forecast_val="3.1%",
+        previous_val="3.1%",
+        fact_reason=fact,
+        extra_info="Test yozuv",
+        created_at=now.strftime("%Y-%m-%d %H:%M"),
+    )
+
+    post_text = format_event_post(
+        news_code="CPI",
+        event_date=now.strftime("%Y-%m-%d"),
+        direction="▲",
+        start_price=start_p,
+        end_price=end_p,
+        move_pips=move_pips,
+        otkat_from=otkat_from,
+        otkat_to=otkat_to,
+        otkat_pips=otkat_pips,
+        actual_val="2.9%",
+        forecast_val="3.1%",
+        previous_val="3.1%",
+        fact_reason=fact,
+    )
+    await send_safe_html(message, post_text, reply_markup=main_menu)
+
+
+@dp.message(F.text.in_([label for _, label in NEWS_TYPES]))
+async def choose_news(message: Message):
+    await register_user(message.from_user.id, message.from_user.full_name, message.from_user.username or "")
+    code_map = {label: code for code, label in NEWS_TYPES}
+    code = code_map[message.text]
+    await send_safe_html(
+        message,
+        f"🥇 <b>{html.escape(message.text)}</b> bo‘yicha <b>necha yillik tarixni</b> ko‘rmoqchisiz?",
+        reply_markup=years_kb(code),
+    )
+
+
+@dp.callback_query(F.data.startswith("yrs:"))
+async def send_history(callback: CallbackQuery):
+    _, code, yrs = callback.data.split(":")
+    now_year = datetime.now(UZ_TZ).year
+    years_back = None if yrs == "all" else int(yrs)
+    rows = await get_history(code, years_back=years_back, current_year=now_year)
+    await callback.answer()
+
+    if not rows:
+        period_lbl = "barcha" if years_back is None else f"{years_back} yillik"
+        await send_safe_html(
+            callback.message,
+            f"🥇 <b>{html.escape(code)}</b> ({period_lbl}) bo‘yicha hali yozuv yo‘q. Tekshirish uchun <code>/addtest</code> bosing.",
+            reply_markup=main_menu,
+        )
+        return
+
+    moves_pips = [r.get("move_pips") or (r["move_pts"] * 10) for r in rows]
+    otkats_pips = [r.get("otkat_pips") or (r["otkat_pts"] * 10) for r in rows]
+
+    avg_move = sum(moves_pips) / len(moves_pips)
+    avg_otkat = sum(otkats_pips) / len(otkats_pips)
+    max_move = max(moves_pips)
+    up_cnt = sum(1 for r in rows if r["direction"] == "▲")
+    dn_cnt = len(rows) - up_cnt
+    otkat_pct = (avg_otkat / avg_move * 100.0) if avg_move > 0 else 0.0
+
+    period_txt = "barcha tarix" if years_back is None else f"{years_back} yillik tarix"
+    flags = get_impact_flags("High", code)
+    header = (
+        f"🥇 <b>XAU/USD — {html.escape(code)} ({period_txt})</b> {flags}\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"• Holatlar: <b>{len(rows)} ta</b>\n"
+        f"• O‘rtacha yurish: <b>{avg_move:.1f} pips</b> | Eng kuchli: <b>{max_move:.1f} pips</b>\n"
+        f"• O‘rtacha otkat: <b>{avg_otkat:.1f} pips ({otkat_pct:.1f}%)</b>\n"
+        f"• Yo‘nalish: <b>{up_cnt} BUY ▲ / {dn_cnt} SELL ▼</b>\n\n"
+    )
+
+    items = []
+    for idx, r in enumerate(rows[:15], start=1):
+        sp = r.get("start_price") or r["price"]
+        ep = r.get("end_price") or (sp + r["move_pts"] if r["direction"] == "▲" else sp - r["move_pts"])
+        mp = r.get("move_pips") or (r["move_pts"] * 10)
+        of = r.get("otkat_from") or ep
+        ot = r.get("otkat_to") or (of - r["otkat_pts"] if r["direction"] == "▲" else of + r["otkat_pts"])
+        op = r.get("otkat_pips") or (r["otkat_pts"] * 10)
+
+        line = (
+            f"{idx}. <b>{html.escape(str(r['event_date']))}</b> {html.escape(str(r['direction']))}\n"
+            f"   • Yurish: <b>{mp:.1f} pips</b> (<code>{sp:.2f}</code> ➔ <code>{ep:.2f}</code>)\n"
+            f"   • Otkat: <b>{op:.1f} pips</b> (<code>{of:.2f}</code> ➔ <code>{ot:.2f}</code>)"
+        )
+        if r.get("fact_reason"):
+            short_fact = r["fact_reason"].split("\n")[0][:140]
+            line += f"\n   • Sabab: <i>{short_fact}</i>"
+        items.append(line)
+
+    await send_safe_html(callback.message, header + "\n\n".join(items), reply_markup=main_menu)
+
+
+class ForecastState(StatesGroup):
+    waiting_code = State()
+
+
+@dp.message(F.text == "🔮 Yangilik Taxmini (AI)")
+async def forecast_menu(message: Message, state: FSMContext):
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="CPI", callback_data="fc:CPI"),
+                InlineKeyboardButton(text="NFP", callback_data="fc:NFP"),
+                InlineKeyboardButton(text="FOMC", callback_data="fc:FOMC"),
+            ],
+            [
+                InlineKeyboardButton(text="PPI", callback_data="fc:PPI"),
+                InlineKeyboardButton(text="CORE_CPI", callback_data="fc:CORE_CPI"),
+                InlineKeyboardButton(text="GDP", callback_data="fc:GDP"),
+            ],
+        ]
+    )
+    await state.set_state(ForecastState.waiting_code)
+    await send_safe_html(message, "🥇 Qaysi yangilik bo‘yicha AI taxmin chiqaray?", reply_markup=kb)
+
+
+@dp.callback_query(F.data.startswith("fc:"))
+async def forecast_result(callback: CallbackQuery, state: FSMContext):
+    code = callback.data.split(":")[1]
+    await state.clear()
+    await callback.answer()
+    wait = await callback.message.answer(f"⏳ 🥇 {html.escape(code)} bo‘yicha AI taxmin va kutilayotgan vaziyat tayyorlanmoqda...")
+    rows = await get_history(code, years_back=5, current_year=datetime.now(UZ_TZ).year)
+    text = await forecast_event(code, rows)
+    try:
+        await wait.edit_text(text, parse_mode="HTML")
+    except Exception:
+        await wait.delete()
+        await send_safe_html(callback.message, text, reply_markup=main_menu)
+
+
+@dp.message(F.text == "❓ Yordam / Savol berish")
+async def help_prompt(message: Message):
+    await send_safe_html(
+        message,
+        "💬 <b>Istalgan savolingizni yozib yuboring!</b>\n\n"
+        "Tezkor buyruqlar (<code>/</code> bosganda ham chiqadi):\n"
+        "• <code>/signal</code> — Kunlik XAU/USD Gold signali (150–200 pips)\n"
+        "• <code>/stat</code> — Yangiliklar statistikasi va tarixi\n"
+        "• <code>/news</code> — Haftalik iqtisodiy kalendar\n"
+        "• <code>/sync</code> — ForexFactory kalendarini yangilash\n\n"
+        "Men sizga 24/7 uzluksiz va aniq javob beraman.",
+        reply_markup=main_menu,
+    )
+
+
+@dp.message()
+async def qa_handler(message: Message):
+    if not message.text:
+        return
+    await register_user(message.from_user.id, message.from_user.full_name, message.from_user.username or "")
+    wait = await message.answer("⏳ Javob tayyorlanmoqda...")
+    rows = await get_recent_all_history(limit=20)
+    upcoming = await get_upcoming_news(limit=10)
+    ans = await ask_question(message.text.strip(), rows, upcoming)
+    try:
+        await wait.edit_text(ans, parse_mode="HTML")
+    except Exception:
+        await wait.delete()
+        await send_safe_html(message, ans, reply_markup=main_menu)
+
 
 # ================= WEBHOOK (TRADINGVIEW NATIJALARI UCHUN) =================
 async def health_check(request: web.Request):
@@ -1530,10 +1584,10 @@ async def start_web():
 
 async def main():
     await init_db()
-    await init_extra_tables()
+    await setup_bot_commands()
     await start_web()
-    scheduler.add_job(run_and_send_daily_signal, "interval", hours=3, kwargs={"target_message": None, "send_to_subscribers": True})
 
+    scheduler.add_job(run_and_send_daily_signal, "interval", hours=3, kwargs={"target_message": None, "send_to_subscribers": True})
     scheduler.add_job(sync_calendar_and_notify, "interval", hours=3, kwargs={"announce_weekly": True})
     scheduler.add_job(check_upcoming_alerts, "interval", seconds=30)
     scheduler.start()
