@@ -936,6 +936,13 @@ async def sync_calendar_and_notify(announce_weekly: bool = False):
                 )
         await db.commit()
 
+    if announce_weekly and new_events:
+        cal_msg = format_calendar_message(new_events[:25], "XAU/USD (OLTIN) — HAFTALIK IQTISODIY KALENDAR")
+        await broadcast_message(cal_msg, only_opted_in=False, reply_markup=consent_inline_kb(False))
+
+    return len(new_events)
+
+
 def _format_single_event_card(idx: int, ev: dict) -> str:
     dt_obj = datetime.strptime(ev["event_dt_uz"], "%Y-%m-%d %H:%M")
     flags = get_impact_flags(ev.get("impact", ""), ev.get("news_code", ""))
@@ -943,7 +950,6 @@ def _format_single_event_card(idx: int, ev: dict) -> str:
     title_str = html.escape(ev["title"])
     fc_str = html.escape(ev.get("forecast_val") or "-")
     pv_str = html.escape(ev.get("previous_val") or "-")
-    # Har bir yangilikni ixcham, tekis va aniq ramkada ko'rsatamiz
     return (
         f"┌─ <b>{idx:02d}.</b> {flags} <code>{time_str}</code>  <b>{title_str}</b>\n"
         f"└─ Kutilmoqda: <code>{fc_str}</code>  |  Avvalgi: <code>{pv_str}</code>"
@@ -957,7 +963,6 @@ def format_calendar_message(events: list[dict], title_banner: str) -> str:
         "╔══════════════════════════════╗",
     ]
 
-    # Sanalar bo'yicha guruhlaymiz
     grouped: dict[str, list[dict]] = {}
     for ev in events:
         try:
@@ -984,13 +989,6 @@ def format_calendar_message(events: list[dict], title_banner: str) -> str:
         "<b>5 va 3 daqiqa</b> qolganda esa BUY/SELL signali yuboriladi."
     )
     return "\n".join(lines)
-
-
-    if announce_weekly and new_events:
-        cal_msg = format_calendar_message(new_events[:25], "XAU/USD (OLTIN) — HAFTALIK IQTISODIY KALENDAR")
-        await broadcast_message(cal_msg, only_opted_in=False, reply_markup=consent_inline_kb(False))
-
-    return len(new_events)
 
 
 async def get_upcoming_news(limit: int = 18) -> list[dict]:
