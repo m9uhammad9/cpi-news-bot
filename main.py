@@ -134,7 +134,7 @@ async def init_db():
                 user_id INTEGER PRIMARY KEY,
                 full_name TEXT DEFAULT '',
                 username TEXT DEFAULT '',
-                opted_in INTEGER DEFAULT 0,
+                opted_in INTEGER DEFAULT 1,
                 joined_at TEXT NOT NULL
             )
             """
@@ -226,7 +226,7 @@ async def register_user(user_id: int, full_name: str = "", username: str = ""):
         await db.execute(
             """
             INSERT INTO users (user_id, full_name, username, opted_in, joined_at)
-            VALUES (?, ?, ?, 0, ?)
+            VALUES (?, ?, ?, 1, ?)
             ON CONFLICT(user_id) DO UPDATE SET
                 full_name = excluded.full_name,
                 username = excluded.username
@@ -938,7 +938,7 @@ async def sync_calendar_and_notify(announce_weekly: bool = False):
 
     if announce_weekly and new_events:
         cal_msg = format_calendar_message(new_events[:25], "XAU/USD (OLTIN) — HAFTALIK IQTISODIY KALENDAR")
-        await broadcast_message(cal_msg, only_opted_in=False, reply_markup=consent_inline_kb(False))
+        await broadcast_message(cal_msg, only_opted_in=False)
 
     return len(new_events)
 
@@ -951,16 +951,16 @@ def _format_single_event_card(idx: int, ev: dict) -> str:
     fc_str = html.escape(ev.get("forecast_val") or "-")
     pv_str = html.escape(ev.get("previous_val") or "-")
     return (
-        f"┌─ <b>{idx:02d}.</b> {flags} <code>{time_str}</code>  <b>{title_str}</b>\n"
-        f"└─ Kutilmoqda: <code>{fc_str}</code>  |  Avvalgi: <code>{pv_str}</code>"
+        f"▫️ <b>{idx:02d}.</b> {flags} <code>{time_str}</code> — <b>{title_str}</b>\n"
+        f"     Kutilmoqda: <code>{fc_str}</code>  |  Avvalgi: <code>{pv_str}</code>"
     )
 
 
 def format_calendar_message(events: list[dict], title_banner: str) -> str:
-    lines = [
+    blocks = [
         f"🥇 <b>{html.escape(title_banner)}</b>",
         "🕒 <i>Toshkent vaqti (UZT)</i>  •  🚩🚩🚩 Kuchli  |  🟢🟢 O‘rtacha  |  🏳️ Oddiy",
-        "╔══════════════════════════════╗",
+        "━━━━━━━━━━━━━━━━━━━━",
     ]
 
     grouped: dict[str, list[dict]] = {}
@@ -973,22 +973,21 @@ def format_calendar_message(events: list[dict], title_banner: str) -> str:
 
     counter = 1
     for day_label, day_events in grouped.items():
-        lines.append(f"║ 📅 <b>{html.escape(day_label)}</b>")
+        day_lines = [f"📅 <b>{html.escape(day_label)}</b>"]
         for ev in day_events:
-            lines.append(_format_single_event_card(counter, ev))
+            day_lines.append(_format_single_event_card(counter, ev))
             counter += 1
-        lines.append("╟──────────────────────────────╢")
+        blocks.append("\n".join(day_lines))
+        blocks.append("────────────────────")
 
-    if lines[-1].startswith("╟"):
-        lines[-1] = "╚══════════════════════════════╝"
-    else:
-        lines.append("╚══════════════════════════════╝")
+    if blocks and blocks[-1] == "────────────────────":
+        blocks[-1] = "━━━━━━━━━━━━━━━━━━━━"
 
-    lines.append(
-        "🔔 <b>Avtomatik signal rejimi:</b> 1 soat oldin ogohlantirish, "
-        "<b>5 va 3 daqiqa</b> qolganda esa BUY/SELL signali yuboriladi."
+    blocks.append(
+        "🔔 <b>Avtomatik signal:</b> 1 soat oldin ogohlantirish, "
+        "<b>5 va 3 daqiqa</b> qolganda esa BUY/SELL signali."
     )
-    return "\n".join(lines)
+    return "\n".join(blocks)
 
 
 async def get_upcoming_news(limit: int = 18) -> list[dict]:
@@ -1030,15 +1029,13 @@ async def check_upcoming_alerts():
                 await db.commit()
 
             msg = (
-                f"🥇 <b>XAU/USD (OLTIN) — YANGILIK OGOHLANTIRISHI</b> {flags}\n"
+                f"🥇 <b>XAU/USD (OLTIN) — 1 SOAT QOLDI</b> {flags}\n"
                 f"━━━━━━━━━━━━━━━━━━━━\n"
-                f"⏰ Bugun soat <b>{time_hm}</b> da <b>{html.escape(ev['title'])}</b> chiqishiga <b>1 soat</b> qoldi!\n"
-                f"• Kutilmoqda (Forecast): <code>{html.escape(ev['forecast_val'] or 'Noma’lum')}</code>\n"
-                f"• Avvalgi (Previous): <code>{html.escape(ev['previous_val'] or 'Noma’lum')}</code>\n\n"
-                f"💡 <i>Xohlasangiz, sizga o‘zimning natijamni va kutilayotgan vaziyat haqida batafsil aytib beraman. "
-                f"Har qanday vaziyatda va yangiliklarda tezkor xabar olish uchun quyidagi tugma orqali rozilik bering (✅):</i>"
+                f"⏰ Bugun soat <b>{time_hm}</b>: <b>{html.escape(ev['title'])}</b>\n"
+                f"• Kutilmoqda: <code>{html.escape(ev['forecast_val'] or '-')}</code>  |  Avvalgi: <code>{html.escape(ev['previous_val'] or '-')}</code>\n"
+                f"• 5 va 3 daqiqa qolganda BUY/SELL signali yuboriladi."
             )
-            await broadcast_message(msg, only_opted_in=False, reply_markup=consent_inline_kb(False))
+            await broadcast_message(msg, only_opted_in=False)
 
         # 2) 5 daqiqa qolganda ehtimoli yuqori BUY/SELL signal
         elif 4.0 <= diff_minutes <= 5.5 and int(ev["signaled_5m"]) == 0:
@@ -1088,12 +1085,11 @@ async def check_upcoming_alerts():
 # ================= KLAVIATURA VA TUGMALAR =================
 main_menu = ReplyKeyboardMarkup(
     keyboard=[
-        [KeyboardButton(text="📊 CPI (Infilyatsiya)"), KeyboardButton(text="👥 NFP (Mehnat bozori)")],
-        [KeyboardButton(text="🏦 FOMC / Stavka"), KeyboardButton(text="🏭 PPI")],
-        [KeyboardButton(text="📈 Core CPI"), KeyboardButton(text="🌍 GDP (YaIM)")],
         [KeyboardButton(text="🎯 Kunlik Gold Signali"), KeyboardButton(text="📅 Haftalik Yangiliklar")],
-        [KeyboardButton(text="🔮 Yangilik Taxmini (AI)")],
-        [KeyboardButton(text="✅ Xabarlarga Rozilik / Holat"), KeyboardButton(text="❓ Yordam / Savol berish")],
+        [KeyboardButton(text="🔮 Yangilik Taxmini (AI)"), KeyboardButton(text="📊 CPI (Infilyatsiya)")],
+        [KeyboardButton(text="👥 NFP (Mehnat bozori)"), KeyboardButton(text="🏦 FOMC / Stavka")],
+        [KeyboardButton(text="🏭 PPI"), KeyboardButton(text="📈 Core CPI"), KeyboardButton(text="🌍 GDP (YaIM)")],
+        [KeyboardButton(text="❓ Yordam / Savol berish")],
     ],
     resize_keyboard=True,
     is_persistent=True,
@@ -1178,21 +1174,21 @@ async def cmd_start(message: Message, state: FSMContext):
         full_name=message.from_user.full_name,
         username=message.from_user.username or "",
     )
-    opted = await get_user_optin(message.from_user.id)
+    await set_user_optin(message.from_user.id, 1)
 
     welcome = (
-        f"Assalomu alaykum, <b>{html.escape(message.from_user.first_name or 'Do‘st')}</b>!\n"
-        f"🥇 <b>XAU/USD (OLTIN) — CPI & Makro Tahlil Bot</b>iga xush kelibsiz.\n\n"
-        f"Xohlasangiz, sizga o‘zimning natijamni va kutilayotgan vaziyat haqida batafsil aytib beraman.\n"
-        f"Har qanday vaziyatda va muhim yangiliklarda (1 soat oldin ogohlantirish, 5 va 3 daqiqa qolganda BUY/SELL signali hamda kunlik 150–200 pips momentlar) "
-        f"xabar olish uchun quyidagi tugma orqali <b>rozilik bering (ptichka qo‘ying)</b> 👇"
+        f"🥇 <b>XAU/USD (OLTIN) — MAKRO & SIGNAL BOT</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"Assalomu alaykum, <b>{html.escape(message.from_user.first_name or 'Do‘st')}</b>!\n\n"
+        f"Bot avtomatik rejimda ishlaydi:\n"
+        f"• 📅 Haftalik iqtisodiy kalendar (Toshkent vaqti)\n"
+        f"• ⏰ Yangilikka 1 soat qolganda ogohlantirish\n"
+        f"• ⚡ 5 va 3 daqiqa qolganda BUY/SELL signali\n"
+        f"• 🎯 Kunlik 150–200 pips XAU/USD signali\n"
+        f"• 📊 Tarixiy statistika va otkat tahlili\n\n"
+        f"Pastdagi menyudan kerakli bo‘limni tanlang."
     )
     await send_safe_html(message, welcome, reply_markup=main_menu)
-    await send_safe_html(
-        message,
-        "🔔 <b>Bildirishnomalar va shaxsiy natijalar roziligi:</b>",
-        reply_markup=consent_inline_kb(bool(opted)),
-    )
 
 
 @dp.message(Command("stat"))
