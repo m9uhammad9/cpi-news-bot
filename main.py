@@ -537,13 +537,55 @@ async def ask_question(question: str, rows: list[dict], upcoming: list[dict]) ->
     return await _run_gemini(prompt)
 
 
-def _build_fallback_signal(rows: list[dict], upcoming: list[dict]) -> dict:
-    base = 2000.0
-    if rows:
-        last_p = float(rows[0].get("end_price") or rows[0].get("start_price") or rows[0].get("price") or 0.0)
-        if last_p > 100:
-            base = round(last_p, 2)
 
+
+async def fetch_live_xauusd_price() -> float | None:
+    """
+    XAU/USD jonli spot narxini olishga harakat qiladi.
+    Topilsa float qaytaradi, topilmasa None qaytaradi.
+    """
+    headers = {"User-Agent": "Mozilla/5.0"}
+    urls = [
+        ("https://query1.finance.yahoo.com/v8/finance/chart/GC=F?interval=5m&range=1d", "yahoo"),
+        ("https://api.gold-api.com/price/XAU", "goldapi"),
+    ]
+    async with aiohttp.ClientSession(headers=headers) as session:
+        for url, kind in urls:
+            try:
+                async with session.get(url, timeout=8) as resp:
+                    if resp.status != 200:
+                        continue
+                    data = await resp.json(content_type=None)
+                    if kind == "yahoo":
+                        meta = (
+                            data.get("chart", {})
+                            .get("result", [{}])[0]
+                            .get("meta", {})
+                        )
+                        p = meta.get("regularMarketPrice")
+                        if p and float(p) > 500:
+                            return round(float(p), 2)
+                    elif kind == "goldapi":
+                        p = data.get("price")
+                        if p and float(p) > 500:
+                            return round(float(p), 2)
+            except Exception:
+                continue
+    return None
+
+
+async def get_current_gold_reference_price(rows: list[dict]) -> float:
+    live = await fetch_live_xauusd_price()
+    if live and live > 500:
+        return live
+    if rows:
+        for r in rows:
+            p = float(r.get("end_price") or r.get("start_price") or r.get("price") or 0.0)
+            if p > 500:
+                return round(p, 2)
+    return 3000.00
+
+def _build_fallback_signal(base: float, upcoming: list[dict]) -> dict:
     e1 = round(base + 1.0, 2)
     e2 = round(base + 2.0, 2)
     x1 = round(base - 20.0, 2)
@@ -560,7 +602,7 @@ def _build_fallback_signal(rows: list[dict], upcoming: list[dict]) -> dict:
         "stop_zone": f"{s1:.2f} - {s2:.2f}",
         "expected_pips": "150 - 200 pips",
         "reason_text": (
-            f"1. Yuqori likvidlik zonasidan ({e1:.2f} – {e2:.2f}) qisqa muddatli otkat va sotuvchilar bosimi kutilmoqda.\n"
+            f"1. Joriy bozor narxi ({base:.2f}) atrofidagi likvidlik zonasidan ({e1:.2f} – {e2:.2f}) qisqa muddatli otkat va sotuvchilar bosimi kutilmoqda.\n"
             f"2. Kichik Stop-Loss ({s1:.2f} – {s2:.2f}) bilan risk cheklangan holda 150–200 pips lik impuls maqsad qilingan.\n"
             f"3. Bozor va iqtisodiy fon: {up_txt} hamda USD sessiya volatilligi hisobga olindi."
         ),
@@ -568,7 +610,8 @@ def _build_fallback_signal(rows: list[dict], upcoming: list[dict]) -> dict:
 
 
 async def generate_daily_gold_signal(rows: list[dict], upcoming: list[dict]) -> dict:
-    fallback = _build_fallback_signal(rows, upcoming)
+    live_base = await get_current_gold_reference_price(rows)
+    fallback = _build_fallback_signal(live_base, upcoming)
     if not GEMINI_API_KEY:
         return fallback
 
@@ -588,15 +631,16 @@ async def generate_daily_gold_signal(rows: list[dict], upcoming: list[dict]) -> 
 
     prompt = (
         f"Siz XAU/USD (Oltin) bozorini kunlik kuzatuvchi va makro tahlilchisiz. "
-        f"Quyidagi ma'lumotlarga qarab XAU/USD uchun bugungi 150-200 pips lik aniq savdo momentini tuzing.\n"
+        f"HOZIRGI HAQIQIY BOZOR NARXI: {live_base:.2f} USD. "
+        f"Barcha zonalar (KIRISH_ZONA, CHIQISH_ZONA, STOP_ZONA) AYNAN {live_base:.2f} atrofida bo‘lishi SHART (2000 yoki 2650 kabi eski narxlarni yozmang!).\n"
         f"Yaqin yangiliklar:\n{up_txt}\n\n"
         f"Tarixiy harakatlar:\n{hist_txt}\n\n"
         f"Javobni FAQAT quyidagi 6 qator ko‘rinishida (ortiqcha matnsiz, yulduzchasiz) yozing:\n"
         f"YO'NALISH: BUY 🟢 yoki SELL 🔴\n"
-        f"TAYANCH_NARX: 2000.00\n"
-        f"KIRISH_ZONA: 2001.00 - 2002.00\n"
-        f"CHIQISH_ZONA: 1980.00 - 1985.00\n"
-        f"STOP_ZONA: 2003.00 - 2004.00\n"
+        f"TAYANCH_NARX: {live_base:.2f}\n"
+        f"KIRISH_ZONA: {round(live_base + 1.0, 2):.2f} - {round(live_base + 2.0, 2):.2f}\n"
+        f"CHIQISH_ZONA: {round(live_base - 20.0, 2):.2f} - {round(live_base - 15.0, 2):.2f}\n"
+        f"STOP_ZONA: {round(live_base + 3.0, 2):.2f} - {round(live_base + 4.0, 2):.2f}\n"
         f"SABAB: 1) ... 2) ... 3) ..."
     )
 
@@ -635,15 +679,20 @@ async def generate_daily_gold_signal(rows: list[dict], upcoming: list[dict]) -> 
                 parsed["stop_zone"] = up.split(":", 1)[1].strip()
             elif up.upper().startswith("SABAB:"):
                 parsed["reason_text"] = to_safe_html(up.split(":", 1)[1].strip())
+        if abs(float(parsed.get("ref_price", live_base)) - live_base) > 150:
+            return fallback
         return parsed
     except Exception:
         return fallback
 
 
 def format_daily_gold_signal_msg(sig: dict) -> str:
+    ref_p = float(sig.get("ref_price") or 0.0)
+    ref_line = f"• Bozor tayanch narxi: <code>{ref_p:.2f}</code>\n" if ref_p > 0 else ""
     return (
         f"🥇 <b>XAU/USD (OLTIN) — KUNLIK SIGNAL (150–200 PIPS)</b> 🚩🚩🚩\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"{ref_line}"
         f"• Yo‘nalish: <b>{html.escape(sig['direction'])}</b>\n"
         f"• Kirish zonasi: <code>{html.escape(sig['entry_zone'])}</code>\n"
         f"• Chiqish zonasi (TP): <code>{html.escape(sig['exit_zone'])}</code>\n"
