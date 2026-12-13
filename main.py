@@ -1,6 +1,5 @@
 import asyncio
 import html
-import json
 import os
 import re
 from datetime import datetime, timedelta
@@ -33,11 +32,6 @@ WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "my_tv_secret_2026").strip()
 PORT = int(os.getenv("PORT", "8080"))
 DB_NAME = os.getenv("DB_PATH", "cpi_xauusd.db")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
-ADMIN_IDS = [
-    int(x.strip())
-    for x in os.getenv("ADMIN_IDS", "").split(",")
-    if x.strip().isdigit()
-]
 
 UZ_TZ = ZoneInfo("Asia/Tashkent")
 NY_TZ = ZoneInfo("America/New_York")
@@ -163,7 +157,6 @@ async def init_db():
             )
             """
         )
-        # Eski jadval ustunlarini xavfsiz yangilash (migratsiya)
         cursor = await db.execute("PRAGMA table_info(cpi_events)")
         cols = {row[1] for row in await cursor.fetchall()}
         migrations = {
@@ -261,7 +254,6 @@ async def add_event(
     if move_pts == 0.0 and start_price > 0 and end_price > 0:
         move_pts = round(abs(end_price - start_price), 2)
     if move_pips == 0.0 and move_pts > 0:
-        # XAU/USD: 1.00 dollar harakat = 10 pips (yoki 100 punktdan 10 pips)
         move_pips = round(move_pts * 10, 1)
 
     if otkat_from == 0.0 and end_price > 0 and otkat_pts > 0:
@@ -496,7 +488,6 @@ def classify_news_code(title: str) -> str | None:
 
 
 def parse_ff_time_to_uz(date_str: str, time_str: str) -> datetime | None:
-    """ForexFactory (NY vaqti) -> Toshkent vaqti (UTC+5)"""
     try:
         clean_time = time_str.strip().lower()
         if not clean_time or "day" in clean_time or "tentative" in clean_time:
@@ -508,17 +499,12 @@ def parse_ff_time_to_uz(date_str: str, time_str: str) -> datetime | None:
 
 
 async def fetch_forexfactory_week() -> list[dict]:
-    """
-    ForexFactory haftalik kalendaridan (JSON feed va HTML calendar fallback)
-    USD bo‘yicha muhim (High/Medium impact) yangiliklarni oladi.
-    """
     events: list[dict] = []
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/125.0 Safari/537.36",
         "Accept": "application/json, text/html;q=0.9,*/*;q=0.8",
     }
 
-    # 1-usul: ForexFactory rasmiy haftalik JSON kalendar oqimi
     json_url = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
     try:
         async with aiohttp.ClientSession(headers=headers) as session:
@@ -562,7 +548,6 @@ async def fetch_forexfactory_week() -> list[dict]:
     except Exception:
         pass
 
-    # 2-usul: To‘g‘ridan-to‘g‘ri forexfactory.com/calendar?week=this sahifasidan o‘qish
     cal_url = "https://www.forexfactory.com/calendar?week=this"
     try:
         async with aiohttp.ClientSession(headers=headers) as session:
@@ -578,7 +563,6 @@ async def fetch_forexfactory_week() -> list[dict]:
                     date_cell = row.select_one("td.calendar__date")
                     if date_cell and date_cell.get_text(strip=True):
                         raw_d = date_cell.get_text(" ", strip=True)
-                        # Masalan: "Wed Dec 16"
                         try:
                             parts = raw_d.split()
                             if len(parts) >= 3:
@@ -674,7 +658,6 @@ async def sync_calendar_and_notify(announce_weekly: bool = False):
                 if ev["impact"] == "High" or ev["news_code"] in ("CPI", "NFP", "FOMC", "PPI", "CORE_CPI", "GDP"):
                     new_high_events.append(ev)
             else:
-                # Forecast / Actual yangilanishini saqlash
                 await db.execute(
                     """
                     UPDATE scheduled_news
@@ -688,23 +671,18 @@ async def sync_calendar_and_notify(announce_weekly: bool = False):
         await db.commit()
 
     if announce_weekly and new_high_events:
-        lines = ["📅 <b>BU HAFTADAGI MUHIM USD / XAUUSD YANGILIKLARI</b>
-(Toshkent vaqti bilan)
-"]
+        lines = ["📅 <b>BU HAFTADAGI MUHIM USD / XAUUSD YANGILIKLARI</b>\n(Toshkent vaqti bilan)\n"]
         for ev in new_high_events:
             dt_obj = datetime.strptime(ev["event_dt_uz"], "%Y-%m-%d %H:%M")
             lines.append(
-                f"• <b>{dt_obj.strftime('%d.%m %H:%M')}</b> — <b>{html.escape(ev['title'])}</b> ({ev['news_code']})
-"
+                f"• <b>{dt_obj.strftime('%d.%m %H:%M')}</b> — <b>{html.escape(ev['title'])}</b> ({ev['news_code']})\n"
                 f"  Kutilmoqda: <code>{html.escape(ev['forecast_val'] or '-')}</code> | Avvalgi: <code>{html.escape(ev['previous_val'] or '-')}</code>"
             )
         lines.append(
-            "
-🔔 Yangilikka <b>1 soat</b> qolganda ogohlantirish, <b>5 va 3 daqiqa</b> qolganda esa "
+            "\n🔔 Yangilikka <b>1 soat</b> qolganda ogohlantirish, <b>5 va 3 daqiqa</b> qolganda esa "
             "eng yuqori ehtimolli <b>BUY / SELL</b> signali yuboriladi!"
         )
-        await broadcast_message("
-".join(lines), only_opted_in=False, reply_markup=consent_inline_kb(False))
+        await broadcast_message("\n".join(lines), only_opted_in=False, reply_markup=consent_inline_kb(False))
 
     return len(new_high_events)
 
@@ -747,16 +725,10 @@ async def check_upcoming_alerts():
                 await db.commit()
 
             msg = (
-                f"⏰ <b>DIQQAT! MUHIM YANGILIK OGOHLANTIRISHI</b>
-
-"
-                f"Bugun soat <b>{time_hm}</b> da <b>{html.escape(ev['title'])} ({html.escape(ev['news_code'])})</b> chiqishiga <b>1 soat</b> qoldi!
-"
-                f"• Kutilmoqda (Forecast): <code>{html.escape(ev['forecast_val'] or 'Noma’lum')}</code>
-"
-                f"• Avvalgi (Previous): <code>{html.escape(ev['previous_val'] or 'Noma’lum')}</code>
-
-"
+                f"⏰ <b>DIQQAT! MUHIM YANGILIK OGOHLANTIRISHI</b>\n\n"
+                f"Bugun soat <b>{time_hm}</b> da <b>{html.escape(ev['title'])} ({html.escape(ev['news_code'])})</b> chiqishiga <b>1 soat</b> qoldi!\n"
+                f"• Kutilmoqda (Forecast): <code>{html.escape(ev['forecast_val'] or 'Noma’lum')}</code>\n"
+                f"• Avvalgi (Previous): <code>{html.escape(ev['previous_val'] or 'Noma’lum')}</code>\n\n"
                 f"💡 <i>Xohlasangiz, sizga o‘zimning natijamni va kutilayotgan vaziyat haqida batafsil aytib beraman. "
                 f"Har qanday vaziyatda va yangiliklarda tezkor xabar olish uchun quyidagi tugma orqali rozilik bering (✅):</i>"
             )
@@ -778,10 +750,8 @@ async def check_upcoming_alerts():
                 rows=rows,
             )
             header = (
-                f"🚨 <b>5 DAQIQA QOLDI — {html.escape(ev['title'])} ({time_hm})</b>
-"
-                f"━━━━━━━━━━━━━━━━━━━━
-"
+                f"🚨 <b>5 DAQIQA QOLDI — {html.escape(ev['title'])} ({time_hm})</b>\n"
+                f"━━━━━━━━━━━━━━━━━━━━\n"
             )
             await broadcast_message(header + ai_sig, only_opted_in=False)
 
@@ -801,10 +771,8 @@ async def check_upcoming_alerts():
                 rows=rows,
             )
             header = (
-                f"🔥 <b>YAKUNIY SIGNAL (3 DAQIQA QOLDI) — {html.escape(ev['title'])} ({time_hm})</b>
-"
-                f"━━━━━━━━━━━━━━━━━━━━
-"
+                f"🔥 <b>YAKUNIY SIGNAL (3 DAQIQA QOLDI) — {html.escape(ev['title'])} ({time_hm})</b>\n"
+                f"━━━━━━━━━━━━━━━━━━━━\n"
             )
             await broadcast_message(header + ai_sig, only_opted_in=False)
 
@@ -875,7 +843,7 @@ def format_event_post(
     dir_badge = "BUY ▲ (Tepaga)" if direction == "▲" else "SELL ▼ (Pastga)"
     lines = [
         f"📢 <b>XAU/USD — {html.escape(news_code)} NATIJASI ({html.escape(event_date)})</b>",
-        f"━━━━━━━━━━━━━━━━━━━━",
+        "━━━━━━━━━━━━━━━━━━━━",
         f"• Yo‘nalish: <b>{dir_badge}</b>",
         f"• Asosiy harakat: <b>{move_pips:.1f} pips</b> (<code>{start_price:.2f}</code> ➔ <code>{end_price:.2f}</code>)",
         f"• Otkat (qaytish): <b>{otkat_pips:.1f} pips</b> (<code>{otkat_from:.2f}</code> ➔ <code>{otkat_to:.2f}</code>)",
@@ -887,11 +855,8 @@ def format_event_post(
             f"Previous: <code>{html.escape(previous_val or '-')}</code>"
         )
     if fact_reason:
-        lines.append(f"
-📌 <b>Nima sababdan bunday bo‘ldi (Faktlar):</b>
-{fact_reason}")
-    return "
-".join(lines)
+        lines.append(f"\n📌 <b>Nima sababdan bunday bo‘ldi (Faktlar):</b>\n{fact_reason}")
+    return "\n".join(lines)
 
 
 # ================= HANDLERS =================
@@ -907,11 +872,8 @@ async def cmd_start(message: Message, state: FSMContext):
 
     welcome = (
         f"Assalomu alaykum, <b>{html.escape(message.from_user.first_name or 'Do‘st')}</b>! "
-        f"<b>XAU/USD CPI & Makro Tahlil Bot</b>iga xush kelibsiz.
-
-"
-        f"Xohlasangiz, sizga o‘zimning natijamni va kutilayotgan vaziyat haqida batafsil aytib beraman.
-"
+        f"<b>XAU/USD CPI & Makro Tahlil Bot</b>iga xush kelibsiz.\n\n"
+        f"Xohlasangiz, sizga o‘zimning natijamni va kutilayotgan vaziyat haqida batafsil aytib beraman.\n"
         f"Har qanday vaziyatda va muhim yangiliklarda (1 soat oldin ogohlantirish, 5 va 3 daqiqa qolganda BUY/SELL signali hamda natija faktlari) "
         f"xabar olish uchun quyidagi tugma orqali <b>rozilik bering (ptichka qo‘ying)</b> 👇"
     )
@@ -934,9 +896,7 @@ async def consent_menu(message: Message):
     status_txt = "✅ <b>Siz rozilik bergansiz (ptichka yoqilgan).</b>" if opted else "☑️ <b>Hali rozilik belgilanmagan.</b>"
     await send_safe_html(
         message,
-        f"{status_txt}
-
-"
+        f"{status_txt}\n\n"
         f"Xohlasangiz, sizga o‘zimning natijamni va kutilayotgan vaziyat haqida aytib beraman. "
         f"Har qanday vaziyatda va yangiliklarda xabar yuborishim uchun quyidan holatni tanlang:",
         reply_markup=consent_inline_kb(bool(opted)),
@@ -957,9 +917,7 @@ async def toggle_optin(callback: CallbackQuery):
 
     if new_val == 1:
         text = (
-            "✅ <b>Roziligingiz qabul qilindi! (Ptichka qo‘yildi)</b>
-
-"
+            "✅ <b>Roziligingiz qabul qilindi! (Ptichka qo‘yildi)</b>\n\n"
             "Endi sizga har qanday vaziyatda, haftalik muhim yangiliklarda, 1 soat oldingi ogohlantirishlarda, "
             "5 va 3 daqiqa qolgandagi BUY/SELL signallarida hamda natija faktlarida uzluksiz xabar yuborib boraman."
         )
@@ -982,18 +940,14 @@ async def weekly_news_handler(message: Message):
     if not upcoming:
         txt = "📅 Hozircha bu hafta uchun yaqinlashayotgan muhim USD yangiliklari topilmadi. Keyinroq qayta tekshiring."
     else:
-        lines = ["📅 <b>BU HAFTADAGI MUHIM USD / XAUUSD YANGILIKLARI</b>
-(Toshkent vaqti bilan)
-"]
+        lines = ["📅 <b>BU HAFTADAGI MUHIM USD / XAUUSD YANGILIKLARI</b>\n(Toshkent vaqti bilan)\n"]
         for idx, ev in enumerate(upcoming, start=1):
             dt_obj = datetime.strptime(ev["event_dt_uz"], "%Y-%m-%d %H:%M")
             lines.append(
-                f"{idx}. <b>{dt_obj.strftime('%d.%m %H:%M')}</b> — <b>{html.escape(ev['title'])}</b> ({html.escape(ev['news_code'])})
-"
+                f"{idx}. <b>{dt_obj.strftime('%d.%m %H:%M')}</b> — <b>{html.escape(ev['title'])}</b> ({html.escape(ev['news_code'])})\n"
                 f"    Kutilmoqda: <code>{html.escape(ev['forecast_val'] or '-')}</code> | Avvalgi: <code>{html.escape(ev['previous_val'] or '-')}</code>"
             )
-        txt = "
-".join(lines)
+        txt = "\n".join(lines)
 
     try:
         await wait.edit_text(txt, parse_mode="HTML")
@@ -1117,17 +1071,11 @@ async def send_history(callback: CallbackQuery):
 
     period_txt = "barcha tarix" if years_back is None else f"{years_back} yillik tarix"
     header = (
-        f"📜 <b>XAU/USD — {html.escape(code)} ({period_txt})</b>
-"
-        f"• Holatlar: <b>{len(rows)} ta</b>
-"
-        f"• O‘rtacha yurish: <b>{avg_move:.1f} pips</b> | Eng kuchli: <b>{max_move:.1f} pips</b>
-"
-        f"• O‘rtacha otkat: <b>{avg_otkat:.1f} pips ({otkat_pct:.1f}%)</b>
-"
-        f"• Yo‘nalish: <b>{up_cnt} BUY ▲ / {dn_cnt} SELL ▼</b>
-
-"
+        f"📜 <b>XAU/USD — {html.escape(code)} ({period_txt})</b>\n"
+        f"• Holatlar: <b>{len(rows)} ta</b>\n"
+        f"• O‘rtacha yurish: <b>{avg_move:.1f} pips</b> | Eng kuchli: <b>{max_move:.1f} pips</b>\n"
+        f"• O‘rtacha otkat: <b>{avg_otkat:.1f} pips ({otkat_pct:.1f}%)</b>\n"
+        f"• Yo‘nalish: <b>{up_cnt} BUY ▲ / {dn_cnt} SELL ▼</b>\n\n"
     )
 
     items = []
@@ -1140,21 +1088,16 @@ async def send_history(callback: CallbackQuery):
         op = r.get("otkat_pips") or (r["otkat_pts"] * 10)
 
         line = (
-            f"{idx}. <b>{html.escape(str(r['event_date']))}</b> {html.escape(str(r['direction']))}
-"
-            f"   • Yurish: <b>{mp:.1f} pips</b> (<code>{sp:.2f}</code> ➔ <code>{ep:.2f}</code>)
-"
+            f"{idx}. <b>{html.escape(str(r['event_date']))}</b> {html.escape(str(r['direction']))}\n"
+            f"   • Yurish: <b>{mp:.1f} pips</b> (<code>{sp:.2f}</code> ➔ <code>{ep:.2f}</code>)\n"
             f"   • Otkat: <b>{op:.1f} pips</b> (<code>{of:.2f}</code> ➔ <code>{ot:.2f}</code>)"
         )
         if r.get("fact_reason"):
             short_fact = r["fact_reason"].split("\n")[0][:140]
-            line += f"
-   • Sabab: <i>{short_fact}</i>"
+            line += f"\n   • Sabab: <i>{short_fact}</i>"
         items.append(line)
 
-    await send_safe_html(callback.message, header + "
-
-".join(items), reply_markup=main_menu)
+    await send_safe_html(callback.message, header + "\n\n".join(items), reply_markup=main_menu)
 
 
 class ForecastState(StatesGroup):
@@ -1200,18 +1143,11 @@ async def forecast_result(callback: CallbackQuery, state: FSMContext):
 async def help_prompt(message: Message):
     await send_safe_html(
         message,
-        "💬 <b>Istalgan savolingizni yozib yuboring!</b>
-
-"
-        "Masalan:
-"
-        "• <i>Bugun qaysi muhim yangiliklar bor?</i>
-"
-        "• <i>Oxirgi CPI da oltin necha pips yurdi va nega?</i>
-"
-        "• <i>NFP da lot va Stop-Loss qanday qo‘yiladi?</i>
-
-"
+        "💬 <b>Istalgan savolingizni yozib yuboring!</b>\n\n"
+        "Masalan:\n"
+        "• <i>Bugun qaysi muhim yangiliklar bor?</i>\n"
+        "• <i>Oxirgi CPI da oltin necha pips yurdi va nega?</i>\n"
+        "• <i>NFP da lot va Stop-Loss qanday qo‘yiladi?</i>\n\n"
         "Men sizga 24/7 uzluksiz va aniq javob beraman.",
         reply_markup=main_menu,
     )
@@ -1316,7 +1252,6 @@ async def tv_webhook(request: web.Request):
         created_at=now.strftime("%Y-%m-%d %H:%M"),
     )
 
-    # Yangilik chiqqandan keyin barcha mijozlarga to'liq natija + faktlarni yuborish
     post_text = format_event_post(
         news_code=news_code,
         event_date=event_date,
@@ -1351,13 +1286,10 @@ async def main():
     await init_db()
     await start_web()
 
-    # Har 3 soatda ForexFactory kalendarini tekshirish va haftalik yangi muhim xabarlarni yuborish
     scheduler.add_job(sync_calendar_and_notify, "interval", hours=3, kwargs={"announce_weekly": True})
-    # Har 30 soniyada 1 soatlik ogohlantirish va 5/3 daqiqalik BUY/SELL signallarini tekshirish
     scheduler.add_job(check_upcoming_alerts, "interval", seconds=30)
     scheduler.start()
 
-    # Bot ishga tushganda kalendarni dastlabki yuklash
     asyncio.create_task(sync_calendar_and_notify(announce_weekly=False))
 
     await dp.start_polling(bot)
