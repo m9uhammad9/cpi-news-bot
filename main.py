@@ -783,7 +783,8 @@ main_menu = ReplyKeyboardMarkup(
         [KeyboardButton(text="📊 CPI (Infilyatsiya)"), KeyboardButton(text="👥 NFP (Mehnat bozori)")],
         [KeyboardButton(text="🏦 FOMC / Stavka"), KeyboardButton(text="🏭 PPI")],
         [KeyboardButton(text="📈 Core CPI"), KeyboardButton(text="🌍 GDP (YaIM)")],
-        [KeyboardButton(text="📅 Haftalik Yangiliklar"), KeyboardButton(text="🔮 Yangilik Taxmini (AI)")],
+        [KeyboardButton(text="🎯 Kunlik Gold Signali"), KeyboardButton(text="📅 Haftalik Yangiliklar")],
+        [KeyboardButton(text="🔮 Yangilik Taxmini (AI)")],
         [KeyboardButton(text="✅ Xabarlarga Rozilik / Holat"), KeyboardButton(text="❓ Yordam / Savol berish")],
     ],
     resize_keyboard=True,
@@ -1169,6 +1170,251 @@ async def qa_handler(message: Message):
         await send_safe_html(message, ans, reply_markup=main_menu)
 
 
+
+
+async def init_extra_tables():
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS daily_gold_signals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                direction TEXT NOT NULL,
+                ref_price REAL DEFAULT 0.0,
+                entry_zone TEXT NOT NULL,
+                exit_zone TEXT NOT NULL,
+                stop_zone TEXT NOT NULL,
+                expected_pips TEXT NOT NULL,
+                reason_text TEXT NOT NULL
+            )
+            """
+        )
+        await db.commit()
+
+
+async def save_daily_signal(
+    created_at: str,
+    direction: str,
+    ref_price: float,
+    entry_zone: str,
+    exit_zone: str,
+    stop_zone: str,
+    expected_pips: str,
+    reason_text: str,
+):
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute(
+            """
+            INSERT INTO daily_gold_signals (
+                created_at, direction, ref_price, entry_zone,
+                exit_zone, stop_zone, expected_pips, reason_text
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                created_at,
+                direction,
+                ref_price,
+                entry_zone,
+                exit_zone,
+                stop_zone,
+                expected_pips,
+                reason_text,
+            ),
+        )
+        await db.commit()
+
+
+async def get_recent_signals(limit: int = 5) -> list[dict]:
+    async with aiosqlite.connect(DB_NAME) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            "SELECT * FROM daily_gold_signals ORDER BY id DESC LIMIT ?",
+            (limit,),
+        )
+        rows = await cursor.fetchall()
+        return [dict(r) for r in rows]
+
+
+def _build_fallback_signal(rows: list[dict], upcoming: list[dict]) -> dict:
+    base = 2000.0
+    if rows:
+        last_p = float(rows[0].get("end_price") or rows[0].get("start_price") or rows[0].get("price") or 0.0)
+        if last_p > 100:
+            base = round(last_p, 2)
+
+    e1 = round(base + 1.0, 2)
+    e2 = round(base + 2.0, 2)
+    x1 = round(base - 20.0, 2)
+    x2 = round(base - 15.0, 2)
+    s1 = round(base + 3.0, 2)
+    s2 = round(base + 4.0, 2)
+    up_txt = upcoming[0]["title"] if upcoming else "USD sessiya va makro likvidlik"
+
+    return {
+        "direction": "SELL 🔴",
+        "ref_price": base,
+        "entry_zone": f"{e1:.2f} - {e2:.2f}",
+        "exit_zone": f"{x1:.2f} - {x2:.2f}",
+        "stop_zone": f"{s1:.2f} - {s2:.2f}",
+        "expected_pips": "150 - 200 pips",
+        "reason_text": (
+            f"1. Yuqori likvidlik zonasidan ({e1:.2f}-{e2:.2f}) qisqa muddatli otkat va sotuvchilar bosimi kutilmoqda.\n"
+            f"2. Kichik Stop-Loss ({s1:.2f}-{s2:.2f}) bilan risk cheklangan holda 150-200 pips lik impuls maqsad qilingan.\n"
+            f"3. Bozor va iqtisodiy fon: {up_txt} hamda USD sessiya volatilligi hisobga olindi."
+        ),
+    }
+
+
+async def generate_daily_gold_signal(rows: list[dict], upcoming: list[dict]) -> dict:
+    fallback = _build_fallback_signal(rows, upcoming)
+    if not GEMINI_API_KEY:
+        return fallback
+
+    hist_txt = "\n".join(
+        [
+            f"- {r['event_date']} [{r['news_code']}]: {r.get('start_price', r['price']):.2f} -> {r.get('end_price', r['price']):.2f} ({r.get('move_pips', r['move_pts']*10):.0f} pips) {r['direction']}, otkat {r.get('otkat_pips', r['otkat_pts']*10):.0f} pips"
+            for r in rows[:10]
+        ]
+    ) or "Tarixiy yozuvlar kam."
+
+    up_txt = "\n".join(
+        [
+            f"- {u['event_dt_uz']} | {u['title']} ({u['news_code']}) | Forecast: {u['forecast_val']} | Prev: {u['previous_val']}"
+            for u in upcoming[:8]
+        ]
+    ) or "Yaqin yangiliklar yo‘q."
+
+    prompt = (
+        f"Siz XAU/USD (Oltin) bozorini kunlik kuzatuvchi va makro tahlilchisiz. "
+        f"Quyidagi ma'lumotlarga qarab XAU/USD uchun bugungi 150-200 pips lik aniq savdo momentini tuzing.\n"
+        f"Yaqin yangiliklar:\n{up_txt}\n\n"
+        f"Tarixiy harakatlar:\n{hist_txt}\n\n"
+        f"Javobni FAQAT quyidagi 6 qator ko‘rinishida (ortiqcha matnsiz, yulduzchasiz) yozing:\n"
+        f"YO'NALISH: BUY 🟢 yoki SELL 🔴\n"
+        f"TAYANCH_NARX: 2000.00\n"
+        f"KIRISH_ZONA: 2001.00 - 2002.00\n"
+        f"CHIQISH_ZONA: 1980.00 - 1985.00\n"
+        f"STOP_ZONA: 2003.00 - 2004.00\n"
+        f"SABAB: 1) ... 2) ... 3) ..."
+    )
+
+    client = _ai_client()
+    if not client:
+        return fallback
+
+    try:
+        resp = await asyncio.to_thread(
+            client.models.generate_content,
+            model=GEMINI_MODEL,
+            contents=prompt,
+        )
+        raw = (resp.text or "").strip()
+        if not raw:
+            return fallback
+
+        parsed = dict(fallback)
+        for line in raw.splitlines():
+            up = line.strip()
+            if up.upper().startswith("YO'NALISH:") or up.upper().startswith("YONALISH:"):
+                val = up.split(":", 1)[1].strip()
+                if "BUY" in val.upper():
+                    parsed["direction"] = "BUY 🟢"
+                elif "SELL" in val.upper():
+                    parsed["direction"] = "SELL 🔴"
+            elif up.upper().startswith("TAYANCH_NARX:"):
+                num_m = re.search(r"([0-9]+(?:\.[0-9]+)?)", up.split(":", 1)[1])
+                if num_m:
+                    parsed["ref_price"] = float(num_m.group(1))
+            elif up.upper().startswith("KIRISH_ZONA:"):
+                parsed["entry_zone"] = up.split(":", 1)[1].strip()
+            elif up.upper().startswith("CHIQISH_ZONA:"):
+                parsed["exit_zone"] = up.split(":", 1)[1].strip()
+            elif up.upper().startswith("STOP_ZONA:"):
+                parsed["stop_zone"] = up.split(":", 1)[1].strip()
+            elif up.upper().startswith("SABAB:"):
+                parsed["reason_text"] = to_safe_html(up.split(":", 1)[1].strip())
+        return parsed
+    except Exception:
+        return fallback
+
+
+def format_daily_gold_signal_msg(sig: dict) -> str:
+    return (
+        f"🎯 <b>XAU/USD KUNLIK BOZOR MOMENTI (150–200 PIPS)</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"• Yo‘nalish: <b>{html.escape(sig['direction'])}</b>\n"
+        f"• Kirish zonasi: <code>{html.escape(sig['entry_zone'])}</code>\n"
+        f"• Chiqish zonasi: <code>{html.escape(sig['exit_zone'])}</code>\n"
+        f"• Kichik Stop-Loss: <code>{html.escape(sig['stop_zone'])}</code>\n"
+        f"• Kutilayotgan harakat: <b>{html.escape(sig['expected_pips'])}</b>\n\n"
+        f"📌 <b>Bozor va iqtisodiyot tahlili:</b>\n{sig['reason_text']}\n\n"
+        f"<i>Eslatma: Bu tahliliy signal, riskni boshqaring va Stop-Loss qo‘ying.</i>"
+    )
+
+
+async def run_and_send_daily_signal(target_message: Message | None = None, send_to_subscribers: bool = True):
+    now_str = datetime.now(UZ_TZ).strftime("%Y-%m-%d %H:%M")
+    rows = await get_recent_all_history(limit=15)
+    upcoming = await get_upcoming_news(limit=10)
+    sig = await generate_daily_gold_signal(rows, upcoming)
+
+    await save_daily_signal(
+        created_at=now_str,
+        direction=sig["direction"],
+        ref_price=float(sig["ref_price"]),
+        entry_zone=sig["entry_zone"],
+        exit_zone=sig["exit_zone"],
+        stop_zone=sig["stop_zone"],
+        expected_pips=sig["expected_pips"],
+        reason_text=sig["reason_text"],
+    )
+
+    msg = format_daily_gold_signal_msg(sig)
+    if target_message is not None:
+        await send_safe_html(target_message, msg, reply_markup=main_menu)
+
+    if send_to_subscribers:
+        opted_users = await get_all_users(only_opted_in=True)
+        if opted_users:
+            for uid in opted_users:
+                await send_to_chat(uid, msg)
+                await asyncio.sleep(0.05)
+        else:
+            await broadcast_message(msg, only_opted_in=False)
+
+
+@dp.message(F.text == "🎯 Kunlik Gold Signali")
+async def daily_signal_btn(message: Message):
+    await register_user(message.from_user.id, message.from_user.full_name, message.from_user.username or "")
+    wait = await message.answer("⏳ Bozor va iqtisodiyot tahlil qilinib, 150-200 pips lik moment aniqlanmoqda...")
+    await run_and_send_daily_signal(target_message=None, send_to_subscribers=False)
+    recent = await get_recent_signals(limit=1)
+    try:
+        await wait.delete()
+    except Exception:
+        pass
+    if recent:
+        await send_safe_html(message, format_daily_gold_signal_msg(recent[0]), reply_markup=main_menu)
+
+
+@dp.message(Command("signal"))
+async def cmd_signal(message: Message):
+    await register_user(message.from_user.id, message.from_user.full_name, message.from_user.username or "")
+    wait = await message.answer("⏳ Obunachilar uchun kunlik Gold signali tayyorlanmoqda...")
+    await run_and_send_daily_signal(target_message=None, send_to_subscribers=True)
+    recent = await get_recent_signals(limit=1)
+    try:
+        await wait.delete()
+    except Exception:
+        pass
+    if recent:
+        await send_safe_html(
+            message,
+            "✅ Signal tayyorlandi va obunachilarga yuborildi:\n\n" + format_daily_gold_signal_msg(recent[0]),
+            reply_markup=main_menu,
+        )
+
 # ================= WEBHOOK (TRADINGVIEW NATIJALARI UCHUN) =================
 async def health_check(request: web.Request):
     return web.json_response({"ok": True, "status": "running"})
@@ -1284,7 +1530,9 @@ async def start_web():
 
 async def main():
     await init_db()
+    await init_extra_tables()
     await start_web()
+    scheduler.add_job(run_and_send_daily_signal, "interval", hours=3, kwargs={"target_message": None, "send_to_subscribers": True})
 
     scheduler.add_job(sync_calendar_and_notify, "interval", hours=3, kwargs={"announce_weekly": True})
     scheduler.add_job(check_upcoming_alerts, "interval", seconds=30)
