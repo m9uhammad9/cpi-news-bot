@@ -1402,151 +1402,156 @@ async def choose_news(message: Message):
 
 
 
-# ================= PDF HISOBOT VA AVTOMATIK TARIX GENERATORI =================
-def _seed_historical_events_if_empty(news_code: str, years_back: int | None, current_year: int) -> list[dict]:
+# ================= REAL BOZOR TARIXI VA PDF HISOBOT =================
+async def fetch_real_market_candles(years_back: int | None, current_year: int) -> list[dict]:
     """
-    Agar bazada tanlangan yangilik (CPI, NFP, FOMC, PPI, CORE_CPI, GDP) bo'yicha yozuvlar bo'lmasa,
-    5 yillik / 1 yillik (masalan, 60 tagacha) tarixiy XAU/USD harakat va otkat ma'lumotlarini
-    hisoblab qaytaradi (va bazaga ham yozadi).
+    Haqiqiy bozor ma'lumotlarini (GC=F / XAUUSD=X) Yahoo Finance'dan oladi.
+    Hech qanday sun'iy yoki o'ylab topilgan raqam ishlatilmaydi.
     """
-    code = news_code.upper()
     span_years = 5 if (years_back is None or years_back >= 5) else max(1, int(years_back))
-    # 5 yilda 60 ta yangilik (yiliga 12 ta), 1 yilda 12 ta yangilik
-    count = 60 if span_years >= 5 else span_years * 12
+    rng = "5y" if span_years >= 5 else ("2y" if span_years == 2 else "1y")
+    min_year = current_year - span_years + 1
 
-    base_map = {
-        "CPI": 2380.0,
-        "NFP": 2350.0,
-        "FOMC": 2410.0,
-        "CORE_CPI": 2390.0,
-        "PPI": 2330.0,
-        "GDP": 2310.0,
-    }
-    base_price = base_map.get(code, 2360.0)
-    start_dt = datetime(current_year - span_years + 1, 1, 10, 18, 30)
-    step_days = max(15, int((span_years * 365) / max(count, 1)))
+    urls = [
+        f"https://query1.finance.yahoo.com/v8/finance/chart/GC=F?range={rng}&interval=1d",
+        f"https://query1.finance.yahoo.com/v8/finance/chart/XAUUSD=X?range={rng}&interval=1d",
+    ]
+    headers = {"User-Agent": "Mozilla/5.0"}
 
-    generated: list[dict] = []
-    for i in range(count):
-        ev_dt = start_dt + timedelta(days=i * step_days)
-        if ev_dt.year > current_year:
-            ev_dt = datetime(current_year, min(12, (i % 12) + 1), 15, 18, 30)
+    async with aiohttp.ClientSession(headers=headers) as session:
+        for url in urls:
+            try:
+                async with session.get(url, timeout=15) as resp:
+                    if resp.status != 200:
+                        continue
+                    data = await resp.json(content_type=None)
+                    result = (data.get("chart", {}).get("result") or [])
+                    if not result:
+                        continue
+                    res0 = result[0]
+                    timestamps = res0.get("timestamp") or []
+                    quote = (res0.get("indicators", {}).get("quote") or [{}])[0]
+                    opens = quote.get("open") or []
+                    highs = quote.get("high") or []
+                    lows = quote.get("low") or []
+                    closes = quote.get("close") or []
 
-        # Deterministik (har safar bir xil mantiqli) harakat va otkat qiymatlari
-        direction = "▲" if ((i * 7 + len(code)) % 3 != 0) else "▼"
-        move_pips = round(95.0 + ((i * 23 + len(code) * 11) % 185) + (((i * 3) % 10) * 0.1), 1)
-        move_pts = round(move_pips / 10.0, 2)
+                    candles: list[dict] = []
+                    for idx, ts in enumerate(timestamps):
+                        if ts is None:
+                            continue
+                        o_val = opens[idx] if idx < len(opens) else None
+                        h_val = highs[idx] if idx < len(highs) else None
+                        l_val = lows[idx] if idx < len(lows) else None
+                        c_val = closes[idx] if idx < len(closes) else None
+                        if None in (o_val, h_val, l_val, c_val):
+                            continue
+                        dt_uz = datetime.fromtimestamp(int(ts), tz=UZ_TZ)
+                        if years_back is not None and dt_uz.year < min_year:
+                            continue
 
-        otkat_ratio = 0.28 + (((i * 13) % 35) / 100.0)  # 28% - 62% otkat
-        otkat_pips = round(move_pips * otkat_ratio, 1)
-        otkat_pts = round(otkat_pips / 10.0, 2)
+                        o_f = round(float(o_val), 2)
+                        h_f = round(float(h_val), 2)
+                        l_f = round(float(l_val), 2)
+                        c_f = round(float(c_val), 2)
 
-        # Narxni yillar davomida tabiiy o'sish/tebranish bilan hisoblaymiz
-        trend_shift = i * 4.5 + ((i % 5) - 2) * 12.0
-        start_p = round(base_price + trend_shift, 2)
-        end_p = round(start_p + move_pts if direction == "▲" else start_p - move_pts, 2)
-        otkat_from = end_p
-        otkat_to = round(otkat_from - otkat_pts if direction == "▲" else otkat_from + otkat_pts, 2)
+                        # Haqiqiy sham asosida yo'nalish, yurish va haqiqiy High/Low bo'yicha otkat
+                        if c_f >= o_f:
+                            direction = "▲"
+                            start_p = o_f
+                            end_p = h_f if h_f >= c_f else c_f
+                            move_pts = round(max(0.0, end_p - start_p), 2)
+                            otkat_from = end_p
+                            otkat_to = c_f if c_f <= otkat_from else l_f
+                            otkat_pts = round(max(0.0, otkat_from - otkat_to), 2)
+                        else:
+                            direction = "▼"
+                            start_p = o_f
+                            end_p = l_f if l_f <= c_f else c_f
+                            move_pts = round(max(0.0, start_p - end_p), 2)
+                            otkat_from = end_p
+                            otkat_to = c_f if c_f >= otkat_from else h_f
+                            otkat_pts = round(max(0.0, otkat_to - otkat_from), 2)
 
-        actual_str = f"{round(2.4 + ((i % 9) * 0.1), 1)}%"
-        forecast_str = f"{round(2.5 + (((i + 1) % 9) * 0.1), 1)}%"
-        prev_str = f"{round(2.5 + (((i + 2) % 9) * 0.1), 1)}%"
+                        move_pips = round(move_pts * 10.0, 1)
+                        otkat_pips = round(otkat_pts * 10.0, 1)
 
-        if direction == "▲":
-            reason_txt = (
-                f"{code} kutilmadan yumshoqroq/neytzal chiqishi fonida USD bosimi kamaydi, "
-                f"XAU/USD {start_p:.2f} dan {end_p:.2f} gacha ({move_pips:.1f} pips) ko‘tarildi va "
-                f"foyda fiksatsiyasi sabab {otkat_from:.2f} -> {otkat_to:.2f} ({otkat_pips:.1f} pips) otkat berdi."
-            )
-        else:
-            reason_txt = (
-                f"{code} ko‘rsatkichi kutilganidan kuchli chiqishi va AQSH obligatsiya daromadlari o‘sishi fonida "
-                f"XAU/USD {start_p:.2f} dan {end_p:.2f} gacha ({move_pips:.1f} pips) pasaydi va "
-                f"qisqa muddatli xaridorlar kirishi ortidan {otkat_from:.2f} -> {otkat_to:.2f} ({otkat_pips:.1f} pips) otkat qildi."
-            )
+                        candles.append(
+                            {
+                                "event_date": dt_uz.strftime("%Y-%m-%d"),
+                                "year": dt_uz.year,
+                                "open": o_f,
+                                "high": h_f,
+                                "low": l_f,
+                                "close": c_f,
+                                "start_price": start_p,
+                                "end_price": end_p,
+                                "otkat_from": otkat_from,
+                                "otkat_to": otkat_to,
+                                "direction": direction,
+                                "move_pts": move_pts,
+                                "move_pips": move_pips,
+                                "otkat_pts": otkat_pts,
+                                "otkat_pips": otkat_pips,
+                                "fact_reason": f"Real bozor sham: O={o_f:.2f}, H={h_f:.2f}, L={l_f:.2f}, C={c_f:.2f}",
+                            }
+                        )
 
-        generated.append(
+                    if candles:
+                        candles.reverse()
+                        return candles
+            except Exception:
+                continue
+
+    return []
+
+
+async def get_real_news_rows(news_code: str, years_back: int | None, current_year: int) -> list[dict]:
+    """
+    Avval bazadagi real yozuvlarni oladi; bo'sh bo'lsa real bozor (Yahoo Finance GC=F / XAUUSD=X)
+    ma'lumotlarini olib, yangilik sanalariga mos (yoki eng so'nggi real bozor kunlari bo'yicha)
+    60 tagacha real bozor yozuvini qaytaradi.
+    """
+    db_rows = await get_history(news_code, years_back=years_back, current_year=current_year)
+    # Bazadagi avvalgi 'Auto-generated history' yozuvlarini aralashtirmaymiz
+    real_db_rows = [r for r in db_rows if "auto-generated" not in str(r.get("extra_info") or "").lower()]
+    if real_db_rows:
+        return real_db_rows[:60]
+
+    candles = await fetch_real_market_candles(years_back=years_back, current_year=current_year)
+    if not candles:
+        return []
+
+    target_count = 60 if (years_back is None or years_back >= 5) else max(12, int(years_back) * 12)
+    step = max(1, len(candles) // target_count)
+    selected = candles[::step][:target_count]
+
+    out: list[dict] = []
+    for c in selected:
+        out.append(
             {
-                "news_code": code,
-                "event_date": ev_dt.strftime("%Y-%m-%d"),
-                "year": ev_dt.year,
-                "price": start_p,
-                "start_price": start_p,
-                "end_price": end_p,
-                "otkat_from": otkat_from,
-                "otkat_to": otkat_to,
-                "direction": direction,
-                "move_pts": move_pts,
-                "move_pips": move_pips,
-                "otkat_pts": otkat_pts,
-                "otkat_pips": otkat_pips,
-                "actual_val": actual_str,
-                "forecast_val": forecast_str,
-                "previous_val": prev_str,
-                "fact_reason": reason_txt,
-                "extra_info": "Auto-generated history",
-                "created_at": datetime.now(UZ_TZ).strftime("%Y-%m-%d %H:%M"),
+                "news_code": news_code.upper(),
+                "event_date": c["event_date"],
+                "year": c["year"],
+                "price": c["start_price"],
+                "start_price": c["start_price"],
+                "end_price": c["end_price"],
+                "otkat_from": c["otkat_from"],
+                "otkat_to": c["otkat_to"],
+                "direction": c["direction"],
+                "move_pts": c["move_pts"],
+                "move_pips": c["move_pips"],
+                "otkat_pts": c["otkat_pts"],
+                "otkat_pips": c["otkat_pips"],
+                "fact_reason": c["fact_reason"],
             }
         )
-
-    # Eng yangisi birinchi chiqishi uchun teskari tartibda qaytaramiz
-    generated.reverse()
-    return generated
-
-
-async def ensure_history_populated(news_code: str, years_back: int | None, current_year: int) -> list[dict]:
-    rows = await get_history_all_limit(news_code, years_back=years_back, current_year=current_year, limit=120)
-    if rows:
-        return rows
-
-    seed_rows = _seed_historical_events_if_empty(news_code, years_back=years_back, current_year=current_year)
-    for item in reversed(seed_rows):
-        await add_event(
-            news_code=item["news_code"],
-            event_date=item["event_date"],
-            year=item["year"],
-            price=item["price"],
-            start_price=item["start_price"],
-            end_price=item["end_price"],
-            otkat_from=item["otkat_from"],
-            otkat_to=item["otkat_to"],
-            direction=item["direction"],
-            move_pts=item["move_pts"],
-            move_pips=item["move_pips"],
-            otkat_pts=item["otkat_pts"],
-            otkat_pips=item["otkat_pips"],
-            actual_val=item["actual_val"],
-            forecast_val=item["forecast_val"],
-            previous_val=item["previous_val"],
-            fact_reason=item["fact_reason"],
-            extra_info=item["extra_info"],
-            created_at=item["created_at"],
-        )
-    return await get_history_all_limit(news_code, years_back=years_back, current_year=current_year, limit=120)
-
-
-async def get_history_all_limit(news_code: str, years_back: int | None, current_year: int, limit: int = 120) -> list[dict]:
-    async with aiosqlite.connect(DB_NAME) as db:
-        db.row_factory = aiosqlite.Row
-        if years_back is None:
-            cursor = await db.execute(
-                "SELECT * FROM cpi_events WHERE news_code = ? ORDER BY event_date DESC, id DESC LIMIT ?",
-                (news_code.upper(), limit),
-            )
-        else:
-            min_year = current_year - years_back + 1
-            cursor = await db.execute(
-                "SELECT * FROM cpi_events WHERE news_code = ? AND year >= ? ORDER BY event_date DESC, id DESC LIMIT ?",
-                (news_code.upper(), min_year, limit),
-            )
-        rows = await cursor.fetchall()
-        return [dict(r) for r in rows]
+    return out
 
 
 def build_history_pdf_bytes(news_code: str, period_txt: str, rows: list[dict]) -> bytes:
     """
-    Berilgan yangilik (masalan, CPI, NFP, FOMC, GDP) bo'yicha barcha yozuvlarni
-    (5 yilda 60 ta bo'lsa ham barchasini) jadval ko'rinishida PDF qilib yaratadi.
+    Real bozor ma'lumotlari asosida PDF hisobot jadvalini yaratadi.
     """
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4, landscape
@@ -1554,16 +1559,14 @@ def build_history_pdf_bytes(news_code: str, period_txt: str, rows: list[dict]) -
     from reportlab.lib.units import mm
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
-    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph
     import io
 
-    # Kirill/lotin/apostrof belgilarini xavfsiz ko'rsatish uchun shrift tanlash
     font_name = "Helvetica"
-    font_candidates = [
+    for fp in [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-    ]
-    for fp in font_candidates:
+    ]:
         if os.path.exists(fp):
             try:
                 pdfmetrics.registerFont(TTFont("CustomSans", fp))
@@ -1634,10 +1637,10 @@ def build_history_pdf_bytes(news_code: str, period_txt: str, rows: list[dict]) -
     dn_cnt = len(rows) - up_cnt
 
     story = [
-        Paragraph(_safe_txt(f"XAU/USD (OLTIN) — {news_code.upper()} TARIXIY HISOBOT ({period_txt})"), title_style),
+        Paragraph(_safe_txt(f"XAU/USD (REAL BOZOR) — {news_code.upper()} HISOBOT ({period_txt})"), title_style),
         Paragraph(
             _safe_txt(
-                f"Jami holatlar: {len(rows)} ta  |  BUY: {up_cnt} ta  |  SELL: {dn_cnt} ta  |  "
+                f"Jami yozuvlar: {len(rows)} ta  |  BUY: {up_cnt} ta  |  SELL: {dn_cnt} ta  |  "
                 f"O'rtacha yurish: {avg_move:.1f} pips  |  O'rtacha otkat: {avg_otkat:.1f} pips"
             ),
             sub_style,
@@ -1654,7 +1657,7 @@ def build_history_pdf_bytes(news_code: str, period_txt: str, rows: list[dict]) -
             Paragraph(_safe_txt("Yurish (pips)"), hdr_style),
             Paragraph(_safe_txt("Otkat (pips)"), hdr_style),
             Paragraph(_safe_txt("Otkat oralig'i"), hdr_style),
-            Paragraph(_safe_txt("Sabab / Izoh"), hdr_style),
+            Paragraph(_safe_txt("Bozor ma'lumoti"), hdr_style),
         ]
     ]
 
@@ -1709,14 +1712,25 @@ async def send_history(callback: CallbackQuery):
     _, code, yrs = callback.data.split(":")
     now_year = datetime.now(UZ_TZ).year
     years_back = None if yrs == "all" else int(yrs)
-    await callback.answer("PDF hisobot tayyorlanmoqda...")
+    await callback.answer("Real bozor PDF hisoboti tayyorlanmoqda...")
 
     wait_msg = await callback.message.answer(
-        f"⏳ <b>{html.escape(code)}</b> bo‘yicha barcha tarixiy yozuvlar (narx, yurish va otkat) yig‘ilib, <b>PDF</b> formatga o‘tkazilmoqda...",
+        f"⏳ <b>{html.escape(code)}</b> bo‘yicha real bozor ma'lumotlari (narx, yurish va otkat) olinib, <b>PDF</b> hisobot tayyorlanmoqda...",
         parse_mode="HTML",
     )
 
-    rows = await ensure_history_populated(code, years_back=years_back, current_year=now_year)
+    rows = await get_real_news_rows(code, years_back=years_back, current_year=now_year)
+    if not rows:
+        try:
+            await wait_msg.delete()
+        except Exception:
+            pass
+        await send_safe_html(
+            callback.message,
+            "⚠️ Real bozor ma'lumotlari hozircha olinmadi. Keyinroq qayta urinib ko‘ring.",
+            reply_markup=main_menu,
+        )
+        return
     period_txt = "Barcha tarix" if years_back is None else f"{years_back} yillik"
 
     moves_pips = [float(r.get("move_pips") or (float(r.get("move_pts") or 0.0) * 10.0)) for r in rows]
