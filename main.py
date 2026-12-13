@@ -936,26 +936,59 @@ async def sync_calendar_and_notify(announce_weekly: bool = False):
                 )
         await db.commit()
 
+def _format_single_event_card(idx: int, ev: dict) -> str:
+    dt_obj = datetime.strptime(ev["event_dt_uz"], "%Y-%m-%d %H:%M")
+    flags = get_impact_flags(ev.get("impact", ""), ev.get("news_code", ""))
+    time_str = html.escape(dt_obj.strftime("%H:%M"))
+    title_str = html.escape(ev["title"])
+    fc_str = html.escape(ev.get("forecast_val") or "-")
+    pv_str = html.escape(ev.get("previous_val") or "-")
+    # Har bir yangilikni ixcham, tekis va aniq ramkada ko'rsatamiz
+    return (
+        f"┌─ <b>{idx:02d}.</b> {flags} <code>{time_str}</code>  <b>{title_str}</b>\n"
+        f"└─ Kutilmoqda: <code>{fc_str}</code>  |  Avvalgi: <code>{pv_str}</code>"
+    )
+
+
+def format_calendar_message(events: list[dict], title_banner: str) -> str:
+    lines = [
+        f"🥇 <b>{html.escape(title_banner)}</b>",
+        "🕒 <i>Toshkent vaqti (UZT)</i>  •  🚩🚩🚩 Kuchli  |  🟢🟢 O‘rtacha  |  🏳️ Oddiy",
+        "╔══════════════════════════════╗",
+    ]
+
+    # Sanalar bo'yicha guruhlaymiz
+    grouped: dict[str, list[dict]] = {}
+    for ev in events:
+        try:
+            d_key = datetime.strptime(ev["event_dt_uz"], "%Y-%m-%d %H:%M").strftime("%d.%m.%Y (%a)")
+        except Exception:
+            d_key = ev.get("event_dt_uz", "")[:10]
+        grouped.setdefault(d_key, []).append(ev)
+
+    counter = 1
+    for day_label, day_events in grouped.items():
+        lines.append(f"║ 📅 <b>{html.escape(day_label)}</b>")
+        for ev in day_events:
+            lines.append(_format_single_event_card(counter, ev))
+            counter += 1
+        lines.append("╟──────────────────────────────╢")
+
+    if lines[-1].startswith("╟"):
+        lines[-1] = "╚══════════════════════════════╝"
+    else:
+        lines.append("╚══════════════════════════════╝")
+
+    lines.append(
+        "🔔 <b>Avtomatik signal rejimi:</b> 1 soat oldin ogohlantirish, "
+        "<b>5 va 3 daqiqa</b> qolganda esa BUY/SELL signali yuboriladi."
+    )
+    return "\n".join(lines)
+
+
     if announce_weekly and new_events:
-        lines = [
-            "🥇 <b>XAU/USD (OLTIN) — HAFTALIK IQTISODIY KALENDAR</b>",
-            "🕒 <i>Toshkent vaqti bilan</i>",
-            "🚩🚩🚩 Kuchli  •  🟢🟢 O‘rtacha  •  🏳️ 1-darajali",
-            "━━━━━━━━━━━━━━━━━━━━",
-        ]
-        for idx, ev in enumerate(new_events[:18], start=1):
-            dt_obj = datetime.strptime(ev["event_dt_uz"], "%Y-%m-%d %H:%M")
-            flags = get_impact_flags(ev.get("impact", ""), ev.get("news_code", ""))
-            lines.append(
-                f"{idx}. {flags} <b>{dt_obj.strftime('%d.%m | %H:%M')}</b> — <b>{html.escape(ev['title'])}</b>\n"
-                f"     📊 Kutilmoqda: <code>{html.escape(ev['forecast_val'] or '-')}</code>  |  Avvalgi: <code>{html.escape(ev['previous_val'] or '-')}</code>"
-            )
-        lines.append("━━━━━━━━━━━━━━━━━━━━")
-        lines.append(
-            "🔔 Yangilikka <b>1 soat</b> qolganda ogohlantirish, <b>5 va 3 daqiqa</b> qolganda esa "
-            "eng yuqori ehtimolli <b>BUY / SELL</b> signali yuboriladi!"
-        )
-        await broadcast_message("\n".join(lines), only_opted_in=False, reply_markup=consent_inline_kb(False))
+        cal_msg = format_calendar_message(new_events[:25], "XAU/USD (OLTIN) — HAFTALIK IQTISODIY KALENDAR")
+        await broadcast_message(cal_msg, only_opted_in=False, reply_markup=consent_inline_kb(False))
 
     return len(new_events)
 
@@ -1246,22 +1279,7 @@ async def weekly_news_handler(message: Message):
     if not upcoming:
         txt = "🥇 <b>XAU/USD</b> — Hozircha bu hafta uchun yaqinlashayotgan muhim USD yangiliklari topilmadi. Keyinroq qayta tekshiring."
     else:
-        lines = [
-            "🥇 <b>XAU/USD (OLTIN) — BU HAFTADAGI YANGILIKLAR</b>",
-            "🕒 <i>Toshkent vaqti bilan</i>",
-            "🚩🚩🚩 Kuchli  •  🟢🟢 O‘rtacha  •  🏳️ 1-darajali",
-            "━━━━━━━━━━━━━━━━━━━━",
-        ]
-        for idx, ev in enumerate(upcoming, start=1):
-            dt_obj = datetime.strptime(ev["event_dt_uz"], "%Y-%m-%d %H:%M")
-            flags = get_impact_flags(ev.get("impact", ""), ev.get("news_code", ""))
-            lines.append(
-                f"{idx}. {flags} <b>{dt_obj.strftime('%d.%m | %H:%M')}</b> — <b>{html.escape(ev['title'])}</b>\n"
-                f"     📊 Kutilmoqda: <code>{html.escape(ev['forecast_val'] or '-')}</code>  |  Avvalgi: <code>{html.escape(ev['previous_val'] or '-')}</code>"
-            )
-        lines.append("━━━━━━━━━━━━━━━━━━━━")
-        lines.append("💡 <i>Har bir yangilikdan 1 soat oldin ogohlantirish, 5 va 3 daqiqa qolganda esa BUY/SELL signali keladi.</i>")
-        txt = "\n".join(lines)
+        txt = format_calendar_message(upcoming[:25], "XAU/USD (OLTIN) — BU HAFTADAGI YANGILIKLAR")
 
     try:
         await wait.edit_text(txt, parse_mode="HTML")
