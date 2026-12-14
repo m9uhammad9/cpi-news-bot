@@ -313,7 +313,7 @@ async def get_reference_gold_price(rows: list[dict]) -> tuple[float, str]:
         p = float(r.get("price") or 0.0)
         if p > 500:
             return round(p, 2), "Bazadagi oxirgi qayd etilgan narx"
-    return 3000.00, "Boshlang‘ich zaxira narx"
+    return 3703.20, "Boshlang‘ich zaxira narx"
 
 
 # ================= AI / GEMINI TAHLIL =================
@@ -326,7 +326,7 @@ def _ai_client():
 async def _run_gemini(prompt: str) -> str:
     client = _ai_client()
     if not client:
-        return "⚠️ Railway Variables bo‘limiga <code>GEMINI_API_KEY</code> qo‘shilmagan."
+        return "⚠️ Railway Variables bo‘limiga to‘liq <code>GEMINI_API_KEY</code> qo‘shilmagan."
     try:
         resp = await asyncio.to_thread(
             client.models.generate_content,
@@ -355,7 +355,6 @@ async def build_pre_news_zone_message(
     dn_cnt = len(rows) - up_cnt
     direction = "BUY 🟢" if up_cnt >= dn_cnt else "SELL 🔴"
 
-    # Narx yurib bo'lgandan keyin emas, joriy tayanch narxga nisbatan oldindan kutish zonasini beramiz
     if direction.startswith("BUY"):
         entry_low = round(ref_price - 2.5, 2)
         entry_high = round(ref_price - 1.0, 2)
@@ -372,20 +371,21 @@ async def build_pre_news_zone_message(
     avg_move = (sum(float(r.get("move_pts") or 0) for r in rows) / len(rows)) if rows else 15.0
     avg_otkat = (sum(float(r.get("otkat_pts") or 0) for r in rows) / len(rows)) if rows else 6.0
 
-    return (
-        f"⏳ <b>OLDINDAN KIRISH ZONASI ({minutes_left} DAQIQA QOLDI)</b>\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"• Yangilik: <b>{html.escape(title)}</b> (<code>{html.escape(news_code)}</code>)\n"
-        f"• Tayanch narx: <code>{ref_price:.2f}</code> ({html.escape(price_src)})\n"
-        f"• Ehtimoliy yo‘nalish: <b>{direction}</b> (Tarix: {up_cnt} ▲ / {dn_cnt} ▼)\n"
-        f"• <b>Kirish zonasi:</b> <code>{entry_low:.2f} – {entry_high:.2f}</code>\n"
-        f"• Stop-Loss (SL): <code>{sl_price:.2f}</code>\n"
-        f"• Maqsad (TP1 / TP2): <code>{tp1:.2f}</code> / <code>{tp2:.2f}</code>\n"
-        f"• O‘rtacha yurish / otkat: <b>{avg_move:.1f} pt</b> / <b>{avg_otkat:.1f} pt</b>\n"
-        f"• Forecast: <b>{html.escape(forecast_val or '-')}</b> | Previous: <b>{html.escape(previous_val or '-')}</b>\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"<i>⚠️ Yangilik vaqtida spred kengayadi. Kichik lot va qat'iy SL bilan ishlang.</i>"
-    )
+    lines = [
+        f"⏳ <b>OLDINDAN KIRISH ZONASI ({minutes_left} DAQIQA QOLDI)</b>",
+        "━━━━━━━━━━━━━━━━━━━━",
+        f"• Yangilik: <b>{html.escape(title)}</b> (<code>{html.escape(news_code)}</code>)",
+        f"• Tayanch narx: <code>{ref_price:.2f}</code> ({html.escape(price_src)})",
+        f"• Ehtimoliy yo‘nalish: <b>{direction}</b> (Tarix: {up_cnt} ▲ / {dn_cnt} ▼)",
+        f"• <b>Kirish zonasi:</b> <code>{entry_low:.2f} – {entry_high:.2f}</code>",
+        f"• Stop-Loss (SL): <code>{sl_price:.2f}</code>",
+        f"• Maqsad (TP1 / TP2): <code>{tp1:.2f}</code> / <code>{tp2:.2f}</code>",
+        f"• O‘rtacha yurish / otkat: <b>{avg_move:.1f} pt</b> / <b>{avg_otkat:.1f} pt</b>",
+        f"• Forecast: <b>{html.escape(forecast_val or '-')}</b> | Previous: <b>{html.escape(previous_val or '-')}</b>",
+        "━━━━━━━━━━━━━━━━━━━━",
+        "<i>⚠️ Yangilik vaqtida spred kengayadi. Kichik lot va qat'iy SL bilan ishlang.</i>",
+    ]
+    return "\n".join(lines)
 
 
 async def build_daily_gold_signal_message() -> str:
@@ -411,10 +411,12 @@ async def build_daily_gold_signal_message() -> str:
         sl_low = round(entry_high + 1.5, 2)
         sl_high = round(entry_high + 2.5, 2)
 
-    reason_text = (
-        f"1) Joriy tayanch narx ({ref_price:.2f}, {price_src}) atrofida kutish zonasidan reaksiya kuzatilmoqda.\n"
-        f"2) Tarixiy yozuvlarda {up_cnt} ta ▲ va {dn_cnt} ta ▼ harakat qayd etilgan.\n"
-        f"3) Kichik Stop-Loss ({sl_low:.2f} – {sl_high:.2f}) bilan bosqichma-bosqich foyda olish tavsiya etiladi."
+    reason_text = "\n".join(
+        [
+            f"1) Joriy tayanch narx ({ref_price:.2f}, {price_src}) atrofida kutish zonasidan reaksiya kuzatilmoqda.",
+            f"2) Tarixiy yozuvlarda {up_cnt} ta ▲ va {dn_cnt} ta ▼ harakat qayd etilgan.",
+            f"3) Kichik Stop-Loss ({sl_low:.2f} – {sl_high:.2f}) bilan bosqichma-bosqich foyda olish tavsiya etiladi.",
+        ]
     )
 
     if GEMINI_API_KEY:
@@ -427,13 +429,434 @@ async def build_daily_gold_signal_message() -> str:
         if not ai_txt.startswith("⚠️"):
             reason_text = ai_txt
 
-    return (
-        f"🥇 <b>XAU/USD (OLTIN) — KUNLIK SIGNAL (150–200 PIPS)</b> 🚩🚩🚩\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"• Bozor tayanch narxi: <code>{ref_price:.2f}</code>\n"
-        f"• Yo‘nalish: <b>{direction}</b>\n"
-        f"• Kirish zonasi: <code>{entry_low:.2f} - {entry_high:.2f}</code>\n"
-        f"• Chiqish zonasi (TP): <code>{exit_low:.2f} - {exit_high:.2f}</code>\n"
-        f"• Kichik Stop-Loss (SL): <code>{sl_low:.2f} - {sl_high:.2f}</code>\n"
-        f"• Kutilayotgan harakat: <b>150 - 200 pips</b>\n"
-        f"━━━━━━━━━━━━━━━━━━━━\
+    lines = [
+        "🥇 <b>XAU/USD (OLTIN) — KUNLIK SIGNAL (150–200 PIPS)</b> 🚩🚩🚩",
+        "━━━━━━━━━━━━━━━━━━━━",
+        f"• Bozor tayanch narxi: <code>{ref_price:.2f}</code>",
+        f"• Yo‘nalish: <b>{direction}</b>",
+        f"• Kirish zonasi: <code>{entry_low:.2f} - {entry_high:.2f}</code>",
+        f"• Chiqish zonasi (TP): <code>{exit_low:.2f} - {exit_high:.2f}</code>",
+        f"• Kichik Stop-Loss (SL): <code>{sl_low:.2f} - {sl_high:.2f}</code>",
+        "• Kutilayotgan harakat: <b>150 - 200 pips</b>",
+        "━━━━━━━━━━━━━━━━━━━━",
+        f"📌 <b>Bozor va iqtisodiyot tahlili:</b>\n{reason_text}",
+        "",
+        "<i>⚠️ Riskni boshqaring va kichik Stop-Loss bilan kiring.</i>",
+    ]
+    return "\n".join(lines)
+
+
+async def forecast_event(news_code: str, rows: list[dict]) -> str:
+    summary = "\n".join(
+        [
+            f"- {r['event_date']} | Narx: {r['price']} | Yurish {r['direction']}: {r['move_pts']} pt | Otkat: {r['otkat_pts']} pt"
+            for r in rows[:15]
+        ]
+    ) or "Bazadagi tarix hali kam."
+
+    prompt = (
+        f"Siz XAU/USD (Oltin) makro tahlilchi yordamchisiz. Javobni o‘zbek tilida, qisqa va tushunarli yozing. "
+        f"Yulduzcha (**) va hashtag (#) ishlatmang.\n"
+        f"Yangilik: {news_code}\n"
+        f"Tarixiy ma'lumotlar:\n{summary}\n\n"
+        f"Kelayotgan {news_code} uchun XAU/USD bo‘yicha ehtimoliy stsenariylar va taxminiy natijalarni yozing. "
+        f"Oxirida: 'Bu moliyaviy maslahat emas, faqat tahliliy ehtimol.'"
+    )
+    return await _run_gemini(prompt)
+
+
+async def ask_question(question: str, rows: list[dict]) -> str:
+    summary = "\n".join(
+        [
+            f"- [{r['news_code']}] {r['event_date']} | Narx: {r['price']} | Yurish {r['direction']}: {r['move_pts']} pt | Otkat: {r['otkat_pts']} pt"
+            for r in rows[:12]
+        ]
+    ) or "Hozircha bazada tarixiy yozuvlar yo‘q."
+
+    prompt = (
+        f"Siz XAU/USD va makro yangiliklar (CPI, NFP, FOMC, PPI, CORE_CPI, GDP) bo‘yicha yordamchisiz. "
+        f"Javobni o‘zbek tilida, yulduzcha (**) ishlatmasdan yozing.\n"
+        f"Oxirgi tarixiy yozuvlar:\n{summary}\n\n"
+        f"Foydalanuvchi savoli: {question}\n"
+        f"Qisqa, aniq va foydali javob bering. Oxirida qisqa risk eslatmasi bering."
+    )
+    return await _run_gemini(prompt)
+
+
+# ================= MENYU VA KLAVIATURALAR =================
+class ForecastState(StatesGroup):
+    waiting_code = State()
+
+
+main_menu = ReplyKeyboardMarkup(
+    keyboard=[
+        [
+            KeyboardButton(text="🎯 Kunlik Gold Signali"),
+            KeyboardButton(text="📚 Tarixiy yangiliklar"),
+        ],
+        [
+            KeyboardButton(text="🔮 Yangilik Taxmini (AI)"),
+            KeyboardButton(text="📅 Yaqin yangiliklar"),
+        ],
+    ],
+    resize_keyboard=True,
+)
+
+historical_menu = ReplyKeyboardMarkup(
+    keyboard=[
+        [
+            KeyboardButton(text="📊 CPI (Infilyatsiya)"),
+            KeyboardButton(text="📈 Core CPI"),
+            KeyboardButton(text="👥 NFP (Mehnat bozori)"),
+        ],
+        [
+            KeyboardButton(text="🏦 FOMC / Stavka"),
+            KeyboardButton(text="🏭 PPI"),
+            KeyboardButton(text="🌍 GDP (YaIM)"),
+        ],
+        [
+            KeyboardButton(text="⬅️ Asosiy menyu"),
+        ],
+    ],
+    resize_keyboard=True,
+)
+
+
+def years_kb(code: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="1 yillik", callback_data=f"yrs:{code}:1"),
+                InlineKeyboardButton(text="3 yillik", callback_data=f"yrs:{code}:3"),
+                InlineKeyboardButton(text="5 yillik", callback_data=f"yrs:{code}:5"),
+            ],
+            [
+                InlineKeyboardButton(text="10 yillik", callback_data=f"yrs:{code}:10"),
+                InlineKeyboardButton(text="🗂 Barcha tarix", callback_data=f"yrs:{code}:all"),
+            ],
+        ]
+    )
+
+
+# ================= HANDLERLAR =================
+@dp.message(CommandStart())
+async def cmd_start(message: Message, state: FSMContext):
+    await state.clear()
+    u = message.from_user
+    if u:
+        await register_user(u.id, u.full_name or "", u.username or "")
+    welcome_lines = [
+        "Assalomu alaykum! <b>XAU/USD Makro &amp; Signal Bot</b>iga xush kelibsiz.",
+        "",
+        "• <b>🎯 Kunlik Gold Signali</b> — joriy tayanch narx asosida signal.",
+        "• <b>📚 Tarixiy yangiliklar</b> — CPI, Core CPI, NFP, FOMC, PPI, GDP bo‘yicha 1–10 yillik tarix.",
+        "• <b>🔮 Yangilik Taxmini (AI)</b> — yangilik bo‘yicha AI tahlili.",
+        "• Test yangilik (5 daqiqadan keyinga): <code>/testnews</code>",
+        "• Test tarixiy yozuv: <code>/addtest</code>",
+    ]
+    await send_safe_html(message, "\n".join(welcome_lines), reply_markup=main_menu)
+
+
+@dp.message(Command("addtest"))
+async def cmd_addtest(message: Message):
+    now = datetime.now(UZ_TZ)
+    await add_event(
+        news_code="CPI",
+        event_date=now.strftime("%Y-%m-%d"),
+        year=now.year,
+        price=3703.20,
+        direction="▲",
+        move_pts=22.0,
+        otkat_pts=8.0,
+        extra_info="Test yozuv",
+        created_at=now.strftime("%Y-%m-%d %H:%M"),
+    )
+    await send_safe_html(
+        message,
+        "✅ <b>CPI</b> uchun 1 ta test yozuv qo‘shildi. <b>📚 Tarixiy yangiliklar</b> -&gt; <b>📊 CPI (Infilyatsiya)</b> ni bosing.",
+    )
+
+
+@dp.message(Command("testnews"))
+async def cmd_testnews(message: Message):
+    dt_target = (datetime.now(UZ_TZ) + timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M")
+    await add_scheduled_news(
+        news_code="CPI",
+        title="CPI m/m (Test)",
+        event_dt_uz=dt_target,
+        forecast_val="0.3%",
+        previous_val="0.2%",
+    )
+    await send_safe_html(
+        message,
+        f"✅ Test yangilik <code>{html.escape(dt_target)}</code> (UZ) ga qo‘shildi. 5 va 3 daqiqa qolganda kirish zonasi yuboriladi.",
+    )
+
+
+@dp.message(F.text == "📚 Tarixiy yangiliklar")
+async def open_historical_menu(message: Message):
+    await send_safe_html(
+        message,
+        "📚 <b>Tarixiy yangiliklar</b> bo‘limi. Kerakli yangilikni tanlang:",
+        reply_markup=historical_menu,
+    )
+
+
+@dp.message(F.text == "⬅️ Asosiy menyu")
+async def back_to_main_menu(message: Message):
+    await send_safe_html(message, "🏠 Asosiy menyu:", reply_markup=main_menu)
+
+
+@dp.message(F.text == "🎯 Kunlik Gold Signali")
+async def cmd_daily_signal(message: Message):
+    wait = await message.answer("⏳ Kunlik Gold signali hisoblanmoqda...")
+    msg = await build_daily_gold_signal_message()
+    try:
+        await wait.edit_text(msg, parse_mode="HTML")
+    except Exception:
+        await wait.delete()
+        await send_safe_html(message, msg)
+
+
+@dp.message(F.text == "📅 Yaqin yangiliklar")
+async def cmd_upcoming_news(message: Message):
+    items = await get_scheduled_news_list(limit=10)
+    if not items:
+        await send_safe_html(
+            message,
+            "📅 Rejalashtirilgan yangiliklar ro‘yxati hozircha bo‘sh.\n"
+            "Test qo‘shish uchun <code>/testnews</code> yuboring yoki webhook orqali yangilik kiriting.",
+        )
+        return
+    lines = ["📅 <b>Rejalashtirilgan muhim yangiliklar (UZ):</b>", ""]
+    for idx, it in enumerate(items, start=1):
+        lines.append(
+            f"{idx}. <b>{html.escape(it['event_dt_uz'])}</b> | <code>{html.escape(it['news_code'])}</code> — "
+            f"{html.escape(it['title'])} (F: {html.escape(it['forecast_val'] or '-')} / P: {html.escape(it['previous_val'] or '-')})"
+        )
+    await send_safe_html(message, "\n".join(lines))
+
+
+@dp.message(F.text.in_(list(NEWS_LABEL_TO_CODE.keys())))
+async def choose_news(message: Message):
+    code = NEWS_LABEL_TO_CODE[message.text]
+    await send_safe_html(
+        message,
+        f"<b>{html.escape(message.text)}</b> bo‘yicha <b>necha yillik tarixni</b> ko‘rmoqchisiz?",
+        reply_markup=years_kb(code),
+    )
+
+
+@dp.callback_query(F.data.startswith("yrs:"))
+async def send_history(callback: CallbackQuery):
+    _, code, yrs = callback.data.split(":")
+    now_year = datetime.now(UZ_TZ).year
+    years_back = None if yrs == "all" else int(yrs)
+    rows = await get_history(code, years_back=years_back, current_year=now_year)
+    await callback.answer()
+
+    if not rows:
+        period_lbl = "barcha" if years_back is None else f"{years_back} yillik"
+        await send_safe_html(
+            callback.message,
+            f"<b>{html.escape(code)}</b> ({period_lbl}) bo‘yicha hali yozuv yo‘q. Tekshirish uchun <code>/addtest</code> bosing.",
+        )
+        return
+
+    avg_move = sum(r["move_pts"] for r in rows) / len(rows)
+    avg_otkat = sum(r["otkat_pts"] for r in rows) / len(rows)
+    max_move = max(r["move_pts"] for r in rows)
+    up_cnt = sum(1 for r in rows if r["direction"] == "▲")
+    dn_cnt = len(rows) - up_cnt
+    otkat_pct = (avg_otkat / avg_move * 100.0) if avg_move > 0 else 0.0
+
+    period_txt = "barcha tarix" if years_back is None else f"{years_back} yillik tarix"
+    header_lines = [
+        f"📜 <b>XAU/USD — {html.escape(code)} ({period_txt})</b>",
+        f"• Holatlar: <b>{len(rows)} ta</b>",
+        f"• O‘rtacha yurish: <b>{avg_move:.2f} pt</b> | Eng kuchli: <b>{max_move:.2f} pt</b>",
+        f"• O‘rtacha otkat: <b>{avg_otkat:.2f} pt ({otkat_pct:.1f}%)</b>",
+        f"• Yo‘nalish: <b>{up_cnt} ▲ / {dn_cnt} ▼</b>",
+        "",
+    ]
+
+    items = []
+    for idx, r in enumerate(rows[:15], start=1):
+        items.append(
+            f"{idx}. <b>{html.escape(str(r['event_date']))}</b> | Narx: <code>{r['price']:.2f}</code> | "
+            f"Yurish {html.escape(str(r['direction']))}: <b>{r['move_pts']:.2f} pt</b> | Otkat: <b>{r['otkat_pts']:.2f} pt</b>"
+        )
+
+    await send_safe_html(callback.message, "\n".join(header_lines + items))
+
+
+@dp.message(F.text == "🔮 Yangilik Taxmini (AI)")
+async def forecast_menu(message: Message, state: FSMContext):
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="CPI", callback_data="fc:CPI"),
+                InlineKeyboardButton(text="CORE_CPI", callback_data="fc:CORE_CPI"),
+                InlineKeyboardButton(text="NFP", callback_data="fc:NFP"),
+            ],
+            [
+                InlineKeyboardButton(text="FOMC", callback_data="fc:FOMC"),
+                InlineKeyboardButton(text="PPI", callback_data="fc:PPI"),
+                InlineKeyboardButton(text="GDP", callback_data="fc:GDP"),
+            ],
+        ]
+    )
+    await state.set_state(ForecastState.waiting_code)
+    await send_safe_html(message, "Qaysi yangilik bo‘yicha AI taxmin chiqaray?", reply_markup=kb)
+
+
+@dp.callback_query(F.data.startswith("fc:"), ForecastState.waiting_code)
+async def forecast_result(callback: CallbackQuery, state: FSMContext):
+    code = callback.data.split(":")[1]
+    await state.clear()
+    await callback.answer()
+    wait = await callback.message.answer(f"⏳ {html.escape(code)} bo‘yicha AI taxmin tayyorlanmoqda...")
+    rows = await get_history(code, years_back=5, current_year=datetime.now(UZ_TZ).year)
+    text = await forecast_event(code, rows)
+    try:
+        await wait.edit_text(text, parse_mode="HTML")
+    except Exception:
+        await wait.delete()
+        await send_safe_html(callback.message, text)
+
+
+@dp.message()
+async def qa_handler(message: Message):
+    if not message.text:
+        return
+    u = message.from_user
+    if u:
+        await register_user(u.id, u.full_name or "", u.username or "")
+    wait = await message.answer("⏳ Javob tayyorlanmoqda...")
+    rows = await get_history("CPI", years_back=3, current_year=datetime.now(UZ_TZ).year)
+    ans = await ask_question(message.text.strip(), rows)
+    try:
+        await wait.edit_text(ans, parse_mode="HTML")
+    except Exception:
+        await wait.delete()
+        await send_safe_html(message, ans)
+
+
+# ================= 5 VA 3 DAQIQA OLDIN MONITOR =================
+async def pre_news_monitor_loop():
+    while True:
+        try:
+            now_uz = datetime.now(UZ_TZ)
+            async with aiosqlite.connect(DB_NAME) as db:
+                db.row_factory = aiosqlite.Row
+                cursor = await db.execute(
+                    "SELECT * FROM scheduled_news WHERE sent_5m = 0 OR sent_3m = 0"
+                )
+                rows = [dict(r) for r in await cursor.fetchall()]
+
+            user_ids = await get_all_user_ids()
+            for item in rows:
+                try:
+                    ev_dt = datetime.strptime(item["event_dt_uz"], "%Y-%m-%d %H:%M").replace(tzinfo=UZ_TZ)
+                except Exception:
+                    continue
+
+                diff_sec = (ev_dt - now_uz).total_seconds()
+
+                if 0 < diff_sec <= 180 and item.get("sent_3m") == 0:
+                    msg = await build_pre_news_zone_message(
+                        news_code=item["news_code"],
+                        title=item["title"],
+                        minutes_left=3,
+                        forecast_val=item.get("forecast_val", ""),
+                        previous_val=item.get("previous_val", ""),
+                    )
+                    for uid in user_ids:
+                        await send_to_chat(uid, msg)
+                        await asyncio.sleep(0.05)
+                    async with aiosqlite.connect(DB_NAME) as db:
+                        await db.execute(
+                            "UPDATE scheduled_news SET sent_3m = 1, sent_5m = 1 WHERE id = ?",
+                            (item["id"],),
+                        )
+                        await db.commit()
+
+                elif 180 < diff_sec <= 300 and item.get("sent_5m") == 0:
+                    msg = await build_pre_news_zone_message(
+                        news_code=item["news_code"],
+                        title=item["title"],
+                        minutes_left=5,
+                        forecast_val=item.get("forecast_val", ""),
+                        previous_val=item.get("previous_val", ""),
+                    )
+                    for uid in user_ids:
+                        await send_to_chat(uid, msg)
+                        await asyncio.sleep(0.05)
+                    async with aiosqlite.connect(DB_NAME) as db:
+                        await db.execute(
+                            "UPDATE scheduled_news SET sent_5m = 1 WHERE id = ?",
+                            (item["id"],),
+                        )
+                        await db.commit()
+        except Exception:
+            pass
+        await asyncio.sleep(20)
+
+
+# ================= WEBHOOK & SERVER =================
+async def health_check(request: web.Request):
+    return web.json_response({"ok": True, "status": "running"})
+
+
+async def tv_webhook(request: web.Request):
+    try:
+        payload = await request.json()
+    except Exception:
+        return web.json_response({"ok": False, "error": "invalid json"}, status=400)
+
+    if payload.get("secret") != WEBHOOK_SECRET:
+        return web.json_response({"ok": False, "error": "unauthorized"}, status=401)
+
+    now = datetime.now(UZ_TZ)
+    news_code = str(payload.get("news_code", "CPI")).upper()
+    event_date = str(payload.get("event_date") or now.strftime("%Y-%m-%d"))
+    year = int(payload.get("year") or now.year)
+    price = float(payload.get("price") or 0.0)
+    direction = str(payload.get("direction") or "▲")
+    move_pts = float(payload.get("move_pts") or 0.0)
+    otkat_pts = float(payload.get("otkat_pts") or 0.0)
+    extra_info = str(payload.get("extra_info") or "")
+
+    await add_event(
+        news_code=news_code,
+        event_date=event_date,
+        year=year,
+        price=price,
+        direction=direction,
+        move_pts=move_pts,
+        otkat_pts=otkat_pts,
+        extra_info=extra_info,
+        created_at=now.strftime("%Y-%m-%d %H:%M"),
+    )
+    return web.json_response({"ok": True})
+
+
+async def start_web():
+    app = web.Application()
+    app.router.add_get("/health", health_check)
+    app.router.add_post("/webhook/tv", tv_webhook)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", PORT)
+    await site.start()
+
+
+async def main():
+    await init_db()
+    await start_web()
+    asyncio.create_task(pre_news_monitor_loop())
+    await dp.start_polling(bot)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
