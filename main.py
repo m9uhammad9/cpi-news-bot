@@ -14,6 +14,8 @@ from aiogram import BaseMiddleware, Bot, Dispatcher, F
 from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
 from aiogram.filters import Command, CommandStart
 from aiogram.types import (
+    BotCommand,
+    BotCommandScopeChat,
     Message,
     CallbackQuery,
     ReplyKeyboardMarkup,
@@ -73,6 +75,8 @@ NEWS_TYPES = [
 VALID_CODES = {code for code, _ in NEWS_TYPES}
 FORECAST_LABEL = "🔮 Yangilik Taxmini (AI)"
 GOLD_LABEL = "🥇 Gold Signal"
+NEWS_LABEL = "📰 Yangiliklar"
+HELP_LABEL = "ℹ️ Yordam"
 REPORT_LABEL = "📅 Kunlik hisobot"
 
 # Signal qoidalari
@@ -1046,30 +1050,120 @@ async def ask_question(question: str, rows: list[dict]) -> str:
 # --------------------------------------------------------------------------
 main_menu = ReplyKeyboardMarkup(
     keyboard=[
-        [KeyboardButton(text="📊 CPI (Infilyatsiya)"), KeyboardButton(text="👥 NFP (Mehnat bozori)")],
-        [KeyboardButton(text="🏦 FOMC / Stavka"), KeyboardButton(text="🏭 PPI")],
-        [KeyboardButton(text="📈 Core CPI"), KeyboardButton(text="🌍 GDP (YaIM)")],
         [KeyboardButton(text=GOLD_LABEL), KeyboardButton(text=REPORT_LABEL)],
-        [KeyboardButton(text=FORECAST_LABEL)],
+        [KeyboardButton(text=NEWS_LABEL), KeyboardButton(text=HELP_LABEL)],
     ],
     resize_keyboard=True,
+    input_field_placeholder="Bo‘limni tanlang yoki savol yozing",
+)
+
+NEWS_HELP = {
+    "CPI": "AQShda narxlar qanchalik oshgani (inflyatsiya).",
+    "NFP": "AQShda oyiga nechta yangi ish o‘rni ochilgani (mehnat bozori).",
+    "FOMC": "AQSh markaziy bankining foiz stavkasi qarori.",
+    "PPI": "Ishlab chiqaruvchilar narxlari o‘zgarishi.",
+    "CORE_CPI": "Oziq-ovqat va yoqilg‘isiz inflyatsiya (asosiy ko‘rsatkich).",
+    "GDP": "AQSh iqtisodiyoti o‘sishi (YaIM).",
+}
+NEWS_LIST_TEXT = "📰 <b>Yangiliklar</b>\n\nQaysi yangilik haqida bilmoqchisiz? Tanlang 👇"
+
+START_TEXT = (
+    "Assalomu alaykum! 👋\n"
+    "Bu bot oltin (XAU/USD) bo‘yicha signal va muhim yangiliklar tahlilini beradi.\n\n"
+    "🥇 <b>Gold Signal</b> — oxirgi signal\n"
+    "📅 <b>Kunlik hisobot</b> — kun natijalari\n"
+    "📰 <b>Yangiliklar</b> — CPI, NFP va boshqalar tarixi hamda AI taxmini\n"
+    "ℹ️ <b>Yordam</b> — bot haqida qisqacha\n\n"
+    "Yangi signal chiqsa, sizga avtomatik yuboriladi. To‘xtatish: /stop"
+)
+HELP_TEXT = (
+    "ℹ️ <b>Bot qanday ishlaydi</b>\n\n"
+    "🥇 <b>Gold Signal</b> — oltin bo‘yicha oxirgi signal: yo‘nalish (BUY/SELL), kirish narxi, SL va TP.\n"
+    "📅 <b>Kunlik hisobot</b> — kun davomida berilgan signallar natijasi (TP, SL, pip).\n"
+    "📰 <b>Yangiliklar</b> — CPI, NFP, FOMC kabi yangiliklardan keyin oltin qanday yurgani va AI taxmini.\n\n"
+    "Yangi signal chiqsa, avtomatik keladi. To‘xtatish: /stop, qayta yoqish: /start.\n"
+    "Savolingiz bo‘lsa, shunchaki yozing, AI javob beradi.\n\n"
+    "⚠️ Bu moliyaviy maslahat emas. Risk o‘zingizda."
 )
 
 
-def years_kb(code: str) -> InlineKeyboardMarkup:
+def news_label(code: str) -> str:
+    return dict(NEWS_TYPES)[code]
+
+
+def news_list_kb() -> InlineKeyboardMarkup:
+    btns = [InlineKeyboardButton(text=label, callback_data=f"nw:{code}") for code, label in NEWS_TYPES]
+    return InlineKeyboardMarkup(inline_keyboard=[btns[i : i + 2] for i in range(0, len(btns), 2)])
+
+
+def news_card_text(code: str) -> str:
+    return (
+        f"<b>{html.escape(news_label(code))}</b>\n"
+        f"<i>{html.escape(NEWS_HELP[code])}</i>\n\n"
+        "📜 <b>O‘tgan natijalar</b> — davrni tanlang: oltin shu yangilikdan keyin qancha yurgan.\n"
+        "🔮 <b>AI signal</b> — keyingi shu yangilik uchun taxmin."
+    )
+
+
+def news_card_kb(code: str) -> InlineKeyboardMarkup:
+    def hist(text: str, yrs: str) -> InlineKeyboardButton:
+        return InlineKeyboardButton(text=text, callback_data=f"yrs:{code}:{yrs}")
+
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="🔮 AI signal (keyingi yangilik)", callback_data=f"fc:{code}")],
+            [hist("📜 1 yil", "1"), hist("📜 2 yil", "2"), hist("📜 3 yil", "3"), hist("📜 5 yil", "5")],
+            [hist("🗂 Barcha tarix", "all")],
+            [InlineKeyboardButton(text="⬅️ Orqaga", callback_data="nw:menu")],
+        ]
+    )
+
+
+def news_back_kb(code: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(text="1 yillik", callback_data=f"yrs:{code}:1"),
-                InlineKeyboardButton(text="2 yillik", callback_data=f"yrs:{code}:2"),
-            ],
-            [
-                InlineKeyboardButton(text="3 yillik", callback_data=f"yrs:{code}:3"),
-                InlineKeyboardButton(text="5 yillik", callback_data=f"yrs:{code}:5"),
-            ],
-            [InlineKeyboardButton(text="🗂 Barcha tarix", callback_data=f"yrs:{code}:all")],
+                InlineKeyboardButton(text=f"⬅️ {code}", callback_data=f"nw:{code}"),
+                InlineKeyboardButton(text="📰 Boshqa yangilik", callback_data="nw:menu"),
+            ]
         ]
     )
+
+
+async def edit_or_send(message: Message, text: str, kb: InlineKeyboardMarkup):
+    try:
+        await message.edit_text(text, parse_mode="HTML", reply_markup=kb)
+    except Exception as e:
+        if "not modified" in str(e):
+            return
+        await message.answer(text, parse_mode="HTML", reply_markup=kb)
+
+
+PUBLIC_COMMANDS = [
+    BotCommand(command="start", description="Botni boshlash / asosiy menyu"),
+    BotCommand(command="help", description="Bot qanday ishlaydi"),
+    BotCommand(command="report", description="Kunlik hisobot"),
+    BotCommand(command="stop", description="Signallarni o‘chirish"),
+]
+ADMIN_COMMANDS = PUBLIC_COMMANDS + [
+    BotCommand(command="signal", description="Yangi gold signal yuborish"),
+    BotCommand(command="open", description="Ochiq signallar va natija kiritish"),
+    BotCommand(command="result", description="Signal natijasini kiritish"),
+    BotCommand(command="stats", description="Kunlik statistika"),
+    BotCommand(command="monthstats", description="Oylik statistika"),
+    BotCommand(command="broadcast", description="Yangilik signalini hammaga yuborish"),
+    BotCommand(command="addtest", description="Test yozuv qo‘shish"),
+    BotCommand(command="cleartest", description="Test yozuvlarni o‘chirish"),
+]
+
+
+async def setup_commands():
+    try:
+        await bot.set_my_commands(PUBLIC_COMMANDS)
+        for admin in ADMIN_IDS:
+            await bot.set_my_commands(ADMIN_COMMANDS, scope=BotCommandScopeChat(chat_id=admin))
+    except Exception:
+        log.exception("Buyruqlar menyusi o'rnatilmadi")
 
 
 def is_admin(message: Message) -> bool:
@@ -1079,15 +1173,18 @@ def is_admin(message: Message) -> bool:
 @dp.message(CommandStart())
 async def cmd_start(message: Message):
     await upsert_user(message.from_user.id, 1)
-    await send_safe_html(
-        message,
-        "Assalomu alaykum! <b>XAU/USD CPI & Makro Tarix Bot</b>iga xush kelibsiz.\n\n"
-        "• Menyudan <b>CPI</b> yoki boshqa yangilikni tanlang.\n"
-        "• <b>🔮 Yangilik Taxmini (AI)</b> — hamma uchun bir xil signal.\n"
-        "• <b>🥇 Gold Signal</b> — oxirgi signal, <b>📅 Kunlik hisobot</b> — kun natijasi.\n"
-        "• Signal yangilanishlarini olishni to‘xtatish: /stop, qayta yoqish: /start",
-        reply_markup=main_menu,
-    )
+    await send_safe_html(message, START_TEXT, reply_markup=main_menu)
+
+
+@dp.message(Command("menu"))
+async def cmd_menu(message: Message):
+    await send_safe_html(message, "Asosiy menyu 👇", reply_markup=main_menu)
+
+
+@dp.message(Command("help"))
+@dp.message(F.text == HELP_LABEL)
+async def cmd_help(message: Message):
+    await send_safe_html(message, HELP_TEXT, reply_markup=main_menu)
 
 
 @dp.message(Command("stop"))
@@ -1140,13 +1237,23 @@ async def cmd_broadcast(message: Message):
 
 
 @dp.message(F.text.in_([label for _, label in NEWS_TYPES]))
-async def choose_news(message: Message):
+async def legacy_news_button(message: Message):
+    """Eski menyuni ishlatayotganlar uchun: yangi menyuni ko'rsatadi va shu yangilik kartasini ochadi."""
     code = {label: c for c, label in NEWS_TYPES}[message.text]
-    await send_safe_html(
-        message,
-        f"<b>{html.escape(message.text)}</b> bo‘yicha <b>necha yillik tarixni</b> ko‘rmoqchisiz?",
-        reply_markup=years_kb(code),
-    )
+    await message.answer("Menyu yangilandi 👇", reply_markup=main_menu)
+    await send_safe_html(message, news_card_text(code), reply_markup=news_card_kb(code))
+
+
+@dp.callback_query(F.data.startswith("nw:"))
+async def news_nav(callback: CallbackQuery):
+    await callback.answer()
+    if not callback.message:
+        return
+    key = callback.data.split(":", 1)[1]
+    if key == "menu":
+        await edit_or_send(callback.message, NEWS_LIST_TEXT, news_list_kb())
+    elif key in VALID_CODES:
+        await edit_or_send(callback.message, news_card_text(key), news_card_kb(key))
 
 
 @dp.callback_query(F.data.startswith("yrs:"))
@@ -1167,7 +1274,9 @@ async def send_history(callback: CallbackQuery):
     if not rows:
         await send_safe_html(
             callback.message,
-            f"<b>{html.escape(code)}</b> ({period_lbl}) bo‘yicha hali yozuv yo‘q.",
+            f"<b>{html.escape(code)}</b> ({period_lbl}) bo‘yicha hali ma’lumot yo‘q. "
+            "Ma’lumot kelgach, shu yerda ko‘rinadi.",
+            reply_markup=news_back_kb(code),
         )
         return
 
@@ -1186,19 +1295,18 @@ async def send_history(callback: CallbackQuery):
         f"Otkat: <b>{r['otkat_pts']:.2f} pt</b>"
         for i, r in enumerate(rows[:15], start=1)
     ]
-    await send_safe_html(callback.message, header + "\n".join(items))
+    await send_safe_html(callback.message, header + "\n".join(items), reply_markup=news_back_kb(code))
+
+
+@dp.message(F.text == NEWS_LABEL)
+async def news_menu(message: Message):
+    await send_safe_html(message, NEWS_LIST_TEXT, reply_markup=news_list_kb())
 
 
 @dp.message(F.text == FORECAST_LABEL)
-async def forecast_menu(message: Message):
-    codes = [c for c, _ in NEWS_TYPES]
-    kb = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text=c, callback_data=f"fc:{c}") for c in codes[:3]],
-            [InlineKeyboardButton(text=c, callback_data=f"fc:{c}") for c in codes[3:]],
-        ]
-    )
-    await send_safe_html(message, "Qaysi yangilik bo‘yicha signal ko‘rsatay?", reply_markup=kb)
+async def legacy_forecast_button(message: Message):
+    await message.answer("Menyu yangilandi 👇", reply_markup=main_menu)
+    await send_safe_html(message, NEWS_LIST_TEXT, reply_markup=news_list_kb())
 
 
 @dp.callback_query(F.data.startswith("fc:"))
@@ -1212,7 +1320,7 @@ async def forecast_result(callback: CallbackQuery):
     wait = await callback.message.answer(f"⏳ {html.escape(code)} signali tayyorlanmoqda...")
     sig = await get_signal(code)
     try:
-        await wait.edit_text(sig["text"], parse_mode="HTML")
+        await wait.edit_text(sig["text"], parse_mode="HTML", reply_markup=news_back_kb(code))
     except Exception:
         try:
             await wait.delete()
@@ -1550,6 +1658,7 @@ async def start_web() -> web.AppRunner:
 
 async def main():
     await init_db()
+    await setup_commands()
     runner = await start_web()
     _spawn(daily_report_loop())
     if not ADMIN_IDS:
