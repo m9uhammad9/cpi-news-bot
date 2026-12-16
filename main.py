@@ -64,6 +64,21 @@ REPORT_MINUTE = int(os.getenv("REPORT_MINUTE", "0")) % 60
 STATS_HOUR = int(os.getenv("STATS_HOUR", "23")) % 24        # adminga statistika yuborish vaqti (mahalliy soat)
 STATS_MINUTE = int(os.getenv("STATS_MINUTE", "30")) % 60
 
+# Avtomatik signal dvigateli
+MAX_SIGNALS_PER_DAY = int(os.getenv("MAX_SIGNALS_PER_DAY", "10"))
+SIGNAL_COOLDOWN_MIN = int(os.getenv("SIGNAL_COOLDOWN_MIN", "10"))   # signallar orasidagi eng kam tanaffus
+SIGNAL_MAX_MIN = int(os.getenv("SIGNAL_MAX_MIN", "180"))            # signal shuncha daqiqada yopilmasa, vaqt bilan yopiladi
+DEFAULT_MODE = "live" if os.getenv("SIGNAL_MODE", "paper").strip().lower() == "live" else "paper"
+TRADE_START_UTC = int(os.getenv("TRADE_START_UTC", "7")) % 24       # signal beriladigan soatlar (UTC), dushanba-juma
+TRADE_END_UTC = int(os.getenv("TRADE_END_UTC", "20")) % 24
+NEWS_LEAD_MIN = int(os.getenv("NEWS_LEAD_MIN", "5"))                # news signal necha daqiqa oldin
+BE_ARM_PIPS = float(os.getenv("BE_ARM_PIPS", "40"))                 # shuncha pip foyda bo'lsa, "bez ubitka" kuzatuvi yoqiladi
+BE_PULLBACK_PIPS = float(os.getenv("BE_PULLBACK_PIPS", "15"))       # va narx shuncha pip qaytsa, ogohlantiriladi
+PRE_ALERT_PIPS = float(os.getenv("PRE_ALERT_PIPS", "4"))            # likvidlik zonasiga shuncha pip qolsa, "tayyor turing"
+SL_STEPS = (10, 15, 20)       # SL variantlari (pip)
+TP_PIPS = (100, 150, 200)     # TP1 / TP2 / TP3 (pip)
+ZONE_PIPS = 3                 # kirish zonasi kengligi (pip)
+
 NEWS_TYPES = [
     ("CPI", "📊 CPI (Infilyatsiya)"),
     ("NFP", "👥 NFP (Mehnat bozori)"),
@@ -75,7 +90,8 @@ NEWS_TYPES = [
 VALID_CODES = {code for code, _ in NEWS_TYPES}
 FORECAST_LABEL = "🔮 Yangilik Taxmini (AI)"
 GOLD_LABEL = "🥇 Gold Signal"
-NEWS_LABEL = "📰 Yangiliklar"
+NEWS_LABEL = "📰 News natijalar"
+OLD_NEWS_LABEL = "📰 Yangiliklar"
 HELP_LABEL = "ℹ️ Yordam"
 REPORT_LABEL = "📅 Kunlik hisobot"
 
@@ -230,6 +246,36 @@ async def init_db():
                 note TEXT DEFAULT '',
                 created_at TEXT NOT NULL,
                 closed_at TEXT
+            )
+            """
+        )
+        cur = await db.execute("PRAGMA table_info(gold_signals)")
+        gcols = {r[1] for r in await cur.fetchall()}
+        for name, ddl in (
+            ("tp3", "REAL"),
+            ("zone_lo", "REAL"),
+            ("zone_hi", "REAL"),
+            ("mfe", "REAL"),
+            ("strategy", "TEXT NOT NULL DEFAULT 'MANUAL'"),
+            ("reason", "TEXT NOT NULL DEFAULT ''"),
+            ("live", "INTEGER NOT NULL DEFAULT 0"),
+            ("be_sent", "INTEGER NOT NULL DEFAULT 0"),
+            ("paper", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if name not in gcols:
+                await db.execute(f"ALTER TABLE gold_signals ADD COLUMN {name} {ddl}")
+        await db.execute(
+            "CREATE TABLE IF NOT EXISTS bars (ts TEXT PRIMARY KEY, o REAL NOT NULL, h REAL NOT NULL, l REAL NOT NULL, c REAL NOT NULL)"
+        )
+        await db.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS news_schedule (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                code TEXT NOT NULL,
+                when_utc TEXT NOT NULL,
+                sent INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
             )
             """
         )
@@ -541,11 +587,20 @@ GOLD_STATUS_LABEL = {
     "OPEN": "⏳ Ochiq",
     "TP1": "✅ TP1",
     "TP2": "✅✅ TP2",
+    "TP3": "✅✅✅ TP3",
     "BE": "➖ Bez ubitka",
     "SL": "❌ SL",
+    "EXP": "⌛ Vaqt tugadi",
     "CANCEL": "🚫 Bekor qilingan",
 }
-GOLD_RESULT_KEYS = {"TP1", "TP2", "BE", "SL", "CANCEL"}
+GOLD_RESULT_KEYS = {"TP1", "TP2", "TP3", "BE", "SL", "CANCEL"}
+WIN_STATUSES = ("TP1", "TP2", "TP3")
+STRATEGY_LABEL = {
+    "SWEEP": "Likvidlik tuzog‘i (bank manipulyatsiyasi)",
+    "IMPULSE": "Impuls (kuchli harakat)",
+    "NEWS": "News signal",
+    "MANUAL": "",
+}
 TS_FMT = "%Y-%m-%d %H:%M:%S"
 
 
@@ -588,7 +643,7 @@ async def latest_gold_signal() -> dict | None:
     async with aiosqlite.connect(DB_NAME) as db:
         db.row_factory = aiosqlite.Row
         cur = await db.execute(
-            "SELECT * FROM gold_signals WHERE status != 'CANCEL' ORDER BY id DESC LIMIT 1"
+            "SELECT * FROM gold_signals WHERE status != 'CANCEL' AND paper = 0 ORDER BY id DESC LIMIT 1"
         )
         row = await cur.fetchone()
         return dict(row) if row else None
@@ -605,7 +660,20 @@ async def open_gold_signals(limit: int = 10) -> list[dict]:
 
 
 async def create_gold_signal(
-    side: str, entry: float, sl: float, tp1: float, tp2: float, note: str = ""
+    side: str,
+    entry: float,
+    sl: float,
+    tp1: float,
+    tp2: float,
+    note: str = "",
+    *,
+    tp3: float | None = None,
+    zone_lo: float | None = None,
+    zone_hi: float | None = None,
+    strategy: str = "MANUAL",
+    reason: str = "",
+    live: int = 0,
+    paper: int = 0,
 ) -> tuple[dict, bool]:
     """Signalni saqlaydi. 2 daqiqa ichida aynan bir xil signal kelsa (qayta yuborilgan alert), yangisini yaratmaydi."""
     now = utc_now()
@@ -625,34 +693,45 @@ async def create_gold_signal(
         if dup:
             return dict(dup), False
         cur = await db.execute(
-            "INSERT INTO gold_signals (side, entry, sl, tp1, tp2, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (side, entry, sl, tp1, tp2, note, ts),
+            """
+            INSERT INTO gold_signals
+                (side, entry, sl, tp1, tp2, tp3, zone_lo, zone_hi, strategy, reason, live, paper, note, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (side, entry, sl, tp1, tp2, tp3, zone_lo, zone_hi, strategy, reason, live, paper, note, ts),
         )
         await db.commit()
         cur = await db.execute("SELECT * FROM gold_signals WHERE id = ?", (cur.lastrowid,))
         return dict(await cur.fetchone()), True
 
 
-async def set_gold_result(sig_id: int, status: str) -> tuple[dict | None, bool]:
+async def set_gold_result(
+    sig_id: int, status: str, keep_live: bool = False, pips: float | None = None
+) -> tuple[dict | None, bool]:
     sig = await get_gold_signal(sig_id)
     if not sig:
         return None, False
     if sig["status"] == status:
         return sig, False
-    if status == "TP1":
-        pips = pips_between(sig["tp1"], sig["entry"])
-    elif status == "TP2":
-        pips = pips_between(sig["tp2"], sig["entry"])
-    elif status == "BE":
-        pips = 0.0
-    elif status == "SL":
-        pips = -pips_between(sig["sl"], sig["entry"])
-    else:  # CANCEL: hisobotga kirmaydi
-        pips = None
+    if pips is None:
+        if status == "TP1":
+            pips = pips_between(sig["tp1"], sig["entry"])
+        elif status == "TP2":
+            pips = pips_between(sig["tp2"], sig["entry"])
+        elif status == "TP3":
+            if not sig.get("tp3"):
+                return sig, False
+            pips = pips_between(sig["tp3"], sig["entry"])
+        elif status == "BE":
+            pips = 0.0
+        elif status == "SL":
+            pips = -pips_between(sig["sl"], sig["entry"])
+        # CANCEL: hisobotga kirmaydi (pips = None)
+    live = int(sig.get("live") or 0) if keep_live else 0
     async with aiosqlite.connect(DB_NAME) as db:
         await db.execute(
-            "UPDATE gold_signals SET status = ?, result_pips = ?, closed_at = ? WHERE id = ?",
-            (status, pips, utc_now().strftime(TS_FMT), sig_id),
+            "UPDATE gold_signals SET status = ?, result_pips = ?, closed_at = ?, live = ? WHERE id = ?",
+            (status, pips, utc_now().strftime(TS_FMT), live, sig_id),
         )
         await db.commit()
     return await get_gold_signal(sig_id), True
@@ -668,50 +747,98 @@ def day_bounds_utc(day: date) -> tuple[str, str]:
     )
 
 
-async def gold_signals_for_day(day: date) -> list[dict]:
+async def gold_signals_for_day(day: date, paper: int | None = 0) -> list[dict]:
+    """paper=0: obunachilarga ko'rinadigan signallar, paper=1: sinov rejimi signallari, None: hammasi."""
     a, b = day_bounds_utc(day)
+    sql = "SELECT * FROM gold_signals WHERE created_at >= ? AND created_at < ?"
+    args: list = [a, b]
+    if paper is not None:
+        sql += " AND paper = ?"
+        args.append(paper)
     async with aiosqlite.connect(DB_NAME) as db:
         db.row_factory = aiosqlite.Row
-        cur = await db.execute(
-            "SELECT * FROM gold_signals WHERE created_at >= ? AND created_at < ? ORDER BY id ASC",
-            (a, b),
-        )
+        cur = await db.execute(sql + " ORDER BY id ASC", args)
         return [dict(r) for r in await cur.fetchall()]
+
+
+def _time_line() -> str:
+    return f"🕒 <b>{local_now().strftime('%H:%M')}</b> ({html.escape(BOT_TZ_NAME)})"
 
 
 def render_gold_signal(sig: dict) -> str:
     e = sig["entry"]
     side = "🟢 BUY" if sig["side"] == "BUY" else "🔴 SELL"
+    date_s, time_s = fmt_local_dt(sig["created_at"]).split(" ")
     lines = [
+        f"🕒 <b>{time_s}</b> · {date_s} ({html.escape(BOT_TZ_NAME)})",
         f"🥇 <b>XAU/USD signal #{sig['id']}</b>",
-        f"🕒 {fmt_local_dt(sig['created_at'])} ({html.escape(BOT_TZ_NAME)})",
-        "",
-        f"📍 <b>{side}</b> @ <code>{e:.2f}</code>",
-        f"🛑 SL: <code>{sig['sl']:.2f}</code> (-{pips_between(sig['sl'], e):.0f} pip)",
-        f"🎯 TP1: <code>{sig['tp1']:.2f}</code> (+{pips_between(sig['tp1'], e):.0f} pip)",
-        f"🎯 TP2: <code>{sig['tp2']:.2f}</code> (+{pips_between(sig['tp2'], e):.0f} pip)",
     ]
+    strat = STRATEGY_LABEL.get(sig.get("strategy") or "MANUAL", "")
+    if strat:
+        lines.append(f"🧠 {strat}")
+    lines += ["", f"📍 <b>{side}</b> @ <code>{e:.2f}</code>"]
+    if sig.get("zone_lo") is not None and sig.get("zone_hi") is not None:
+        lines.append(f"🎯 Kirish zonasi: <code>{sig['zone_lo']:.2f} – {sig['zone_hi']:.2f}</code>")
+    lines.append(f"🛑 SL: <code>{sig['sl']:.2f}</code> (-{pips_between(sig['sl'], e):.0f} pip)")
+    for n, key in ((1, "tp1"), (2, "tp2"), (3, "tp3")):
+        if sig.get(key):
+            lines.append(f"🎯 TP{n}: <code>{sig[key]:.2f}</code> (+{pips_between(sig[key], e):.0f} pip)")
+    if sig.get("reason"):
+        lines.append(f"💡 {html.escape(sig['reason'])}")
     if sig.get("note"):
         lines.append(f"📝 {html.escape(sig['note'])}")
     if sig["status"] != "OPEN":
         pips = f" ({sig['result_pips']:+.0f} pip)" if sig.get("result_pips") is not None else ""
         when = f", {fmt_local_dt(sig['closed_at'])}" if sig.get("closed_at") else ""
         lines += ["", f"Natija: <b>{GOLD_STATUS_LABEL[sig['status']]}</b>{pips}{when}"]
-    lines += ["", "⚠️ Bu moliyaviy maslahat emas. Risk o‘zingizda."]
+    lines += ["", "⚠️ Bu moliyaviy maslahat emas. Risk o‘zingizda: SL ni doim qo‘ying."]
     return "\n".join(lines)
 
 
 def render_result_update(sig: dict) -> str:
     pips = f" ({sig['result_pips']:+.0f} pip)" if sig.get("result_pips") is not None else ""
+    hint = ""
+    if sig.get("live") and sig["status"] in ("TP1", "TP2"):
+        hint = "\n🛡 SL ni kirish narxiga (bez ubitka) o‘tkazing."
     return (
-        f"📣 <b>Signal #{sig['id']} natijasi:</b> {GOLD_STATUS_LABEL[sig['status']]}{pips}\n"
-        f"{sig['side']} {sig['entry']:.2f} | berilgan: {fmt_local_dt(sig['created_at'])} ({html.escape(BOT_TZ_NAME)})"
+        f"{_time_line()}\n"
+        f"📣 <b>Signal #{sig['id']} natijasi:</b> {GOLD_STATUS_LABEL[sig['status']]}{pips}{hint}\n"
+        f"{sig['side']} {sig['entry']:.2f} | berilgan: {fmt_local_dt(sig['created_at'])}"
     )
 
 
-async def gold_report_text(day: date) -> str:
-    rows = await gold_signals_for_day(day)
-    title = f"📅 <b>Kunlik hisobot — {day:%d.%m.%Y}</b> ({html.escape(BOT_TZ_NAME)})"
+def render_be_advice(sig: dict, price: float) -> str:
+    return (
+        f"{_time_line()}\n"
+        f"🛡 <b>Signal #{sig['id']}: bez ubitka qiling!</b>\n"
+        f"Narx foydadan qaytyapti (hozir <code>{price:.2f}</code>). "
+        f"SL ni kirish narxiga <code>{sig['entry']:.2f}</code> o‘tkazing yoki pozitsiyani yoping."
+    )
+
+
+def render_prealert(pre: dict) -> str:
+    return (
+        f"{_time_line()}\n"
+        f"⚠️ <b>Tayyor turing!</b> 1–2 daqiqa ichida <b>{pre['side']}</b> signal chiqishi mumkin.\n"
+        f"Sabab: narx likvidlik zonasi <code>{pre['level']:.2f}</code> yaqiniga keldi "
+        f"(hozir <code>{pre['price']:.2f}</code>).\n"
+        "Bu faqat ogohlantirish, hali kirish signali emas. Signalni kuting."
+    )
+
+
+async def day_high_low(day: date) -> tuple[float, float] | None:
+    a, b = day_bounds_utc(day)
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute("SELECT MAX(h), MIN(l) FROM bars WHERE ts >= ? AND ts < ?", (a, b))
+        row = await cur.fetchone()
+    return (float(row[0]), float(row[1])) if row and row[0] is not None else None
+
+
+async def gold_report_text(day: date, scope: str = "public") -> str:
+    paper = 1 if scope == "paper" else 0
+    rows = await gold_signals_for_day(day, paper=paper)
+    tag = "🧪 Sinov rejimi hisoboti" if paper else "Kunlik hisobot"
+    title = f"📅 <b>{tag} — {day:%d.%m.%Y}</b> ({html.escape(BOT_TZ_NAME)})"
     active = [r for r in rows if r["status"] != "CANCEL"]
     if not active:
         return f"{title}\n\nBu kun gold signal berilmagan."
@@ -719,9 +846,10 @@ async def gold_report_text(day: date) -> str:
     def cnt(s: str) -> int:
         return sum(1 for r in active if r["status"] == s)
 
-    tp1, tp2, be, sl, op = cnt("TP1"), cnt("TP2"), cnt("BE"), cnt("SL"), cnt("OPEN")
+    tp1, tp2, tp3 = cnt("TP1"), cnt("TP2"), cnt("TP3")
+    be, sl, exp, op = cnt("BE"), cnt("SL"), cnt("EXP"), cnt("OPEN")
     closed = len(active) - op
-    wins = tp1 + tp2
+    wins = tp1 + tp2 + tp3
     results = [r["result_pips"] for r in active if r["status"] != "OPEN" and r["result_pips"] is not None]
     gross_win = sum(p for p in results if p > 0)
     gross_loss = -sum(p for p in results if p < 0)
@@ -730,10 +858,12 @@ async def gold_report_text(day: date) -> str:
         title,
         "",
         f"Jami signal: <b>{len(active)}</b>",
-        f"✅ TP: <b>{wins}</b> (TP1: {tp1}, TP2: {tp2})",
+        f"✅ TP: <b>{wins}</b> (TP1: {tp1}, TP2: {tp2}, TP3: {tp3})",
         f"➖ Bez ubitka: <b>{be}</b>",
         f"❌ SL: <b>{sl}</b>",
     ]
+    if exp:
+        lines.append(f"⌛ Vaqt tugab yopilgan: <b>{exp}</b>")
     if op:
         lines.append(f"⏳ Ochiq: <b>{op}</b>")
     if closed:
@@ -742,30 +872,59 @@ async def gold_report_text(day: date) -> str:
         f"💰 Sof natija: <b>{gross_win - gross_loss:+.0f} pip</b> "
         f"(foyda +{gross_win:.0f}, zarar -{gross_loss:.0f})"
     )
+
+    strat: dict[str, list[int]] = {}
+    for r in active:
+        k = r.get("strategy") or "MANUAL"
+        if k == "MANUAL":
+            continue
+        d = strat.setdefault(k, [0, 0, 0, 0])  # jami, TP, SL, boshqa
+        d[0] += 1
+        if r["status"] in WIN_STATUSES:
+            d[1] += 1
+        elif r["status"] == "SL":
+            d[2] += 1
+        elif r["status"] != "OPEN":
+            d[3] += 1
+    if strat:
+        lines += ["", "🧠 <b>Strategiyalar bo‘yicha</b>"]
+        for k, (t, w, s_, o) in strat.items():
+            lines.append(f"• {STRATEGY_LABEL.get(k, k)}: {t} ta (TP {w} · SL {s_} · boshqa {o})")
+
+    hl = await day_high_low(day)
+    if hl:
+        sweeps = strat.get("SWEEP", [0])[0]
+        lines += [
+            "",
+            "🏦 <b>Bank manipulyatsiyasi kuzatuvi</b>",
+            f"• Likvidlik tuzog‘i signallari: {sweeps} ta",
+            f"• Bugungi High: <code>{hl[0]:.2f}</code> | Low: <code>{hl[1]:.2f}</code>",
+            "• Ertaga narx shu zonalarga qaytsa, e’tibor bering: stop-buyruqlar shu yerda yig‘iladi.",
+        ]
+
     lines += ["", "<b>Signallar:</b>"]
     for r in active[:40]:
         pips = f" {r['result_pips']:+.0f} pip" if r["result_pips"] is not None else ""
+        tagx = f" [{r['strategy']}]" if (r.get("strategy") or "MANUAL") != "MANUAL" else ""
         lines.append(
             f"#{r['id']} {fmt_local_dt(r['created_at'], with_date=False)} {r['side']} "
-            f"{r['entry']:.2f} → {GOLD_STATUS_LABEL[r['status']]}{pips}"
+            f"{r['entry']:.2f}{tagx} → {GOLD_STATUS_LABEL[r['status']]}{pips}"
         )
     if len(active) > 40:
         lines.append(f"… va yana {len(active) - 40} ta")
-    lines += ["", "ℹ️ Natijalar admin/TradingView orqali kiritilgan yozuvlardan hisoblanadi."]
+    lines += ["", "ℹ️ Natijalar signal darajalariga narx yetganiga qarab hisoblanadi."]
     return "\n".join(lines)
 
 
-def result_kb(sig_id: int) -> InlineKeyboardMarkup:
+def result_kb(sig_id: int, has_tp3: bool = False) -> InlineKeyboardMarkup:
     def b(text: str, st: str) -> InlineKeyboardButton:
         return InlineKeyboardButton(text=text, callback_data=f"gres:{sig_id}:{st}")
 
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [b("✅ TP1", "TP1"), b("✅✅ TP2", "TP2")],
-            [b("➖ Bez ubitka", "BE"), b("❌ SL", "SL")],
-            [b("🚫 Bekor", "CANCEL")],
-        ]
-    )
+    rows = [[b("✅ TP1", "TP1"), b("✅✅ TP2", "TP2")]]
+    if has_tp3:
+        rows.append([b("✅✅✅ TP3", "TP3")])
+    rows += [[b("➖ Bez ubitka", "BE"), b("❌ SL", "SL")], [b("🚫 Bekor", "CANCEL")]]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 async def daily_report_loop():
@@ -779,8 +938,10 @@ async def daily_report_loop():
         await asyncio.sleep(max(delay, 1))
         try:
             day = target.date()
-            if await gold_signals_for_day(day):
+            if await gold_signals_for_day(day, paper=0):
                 await broadcast((await gold_report_text(day))[:4000], "report")
+            if await gold_signals_for_day(day, paper=1):
+                await notify_admins((await gold_report_text(day, scope="paper"))[:4000])
         except Exception:
             log.exception("Kunlik hisobotda xato")
         await asyncio.sleep(2)
@@ -881,7 +1042,7 @@ async def usage_stats(d1: date, d2: date) -> dict:
                 (d1.isoformat(), d2.isoformat(), *adm_args),
             ),
             "gold": await one(
-                "SELECT COUNT(*) FROM gold_signals WHERE created_at >= ? AND created_at < ? AND status != 'CANCEL'",
+                "SELECT COUNT(*) FROM gold_signals WHERE created_at >= ? AND created_at < ? AND status != 'CANCEL' AND paper = 0",
                 (a, b),
             ),
         }
@@ -1016,6 +1177,528 @@ async def cmd_monthstats(message: Message):
 
 
 # --------------------------------------------------------------------------
+# Avtomatik signal dvigateli, news signal va admin buyruqlari
+# --------------------------------------------------------------------------
+# Rejim: sinov (paper) yoki jonli (live)
+async def get_setting(key: str, default: str | None = None) -> str | None:
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute("SELECT value FROM settings WHERE key = ?", (key,))
+        row = await cur.fetchone()
+        return row[0] if row else default
+
+
+async def set_setting(key: str, value: str):
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+        await db.commit()
+
+
+async def signal_mode() -> str:
+    v = await get_setting("mode")
+    return v if v in ("live", "paper") else DEFAULT_MODE
+
+
+async def send_event(sig: dict, text: str, kind: str):
+    """Signal hodisasini (natija, bez ubitka) signalning o'z auditoriyasiga yuboradi."""
+    if sig.get("paper"):
+        await notify_admins("🧪 <b>SINOV REJIMI</b> (obunachilarga yuborilmadi)\n" + text)
+        return 0, 0
+    return await broadcast(text, kind)
+
+
+async def dispatch(text: str, kind: str):
+    """Joriy rejimga qarab: jonli rejimda hammaga, sinov rejimida faqat adminlarga."""
+    if await signal_mode() == "live":
+        return await broadcast(text, kind)
+    await notify_admins("🧪 <b>SINOV REJIMI</b> (obunachilarga yuborilmadi)\n" + text)
+    return 0, 0
+
+
+# Narx oqimi (TradingView 1 daqiqalik shamlar)
+BARS: list[dict] = []
+_bar_lock = asyncio.Lock()
+_last_prealert: dict[str, float] = {}
+_last_feed_warn = -1e9
+
+
+async def load_bars():
+    async with aiosqlite.connect(DB_NAME) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT * FROM bars ORDER BY ts DESC LIMIT 300")
+        rows = [dict(r) for r in await cur.fetchall()]
+    BARS[:] = list(reversed(rows))
+
+
+async def store_bar(bar: dict):
+    if BARS and BARS[-1]["ts"] == bar["ts"]:
+        BARS[-1] = bar
+    else:
+        BARS.append(bar)
+    del BARS[:-300]
+    cutoff = (utc_now() - timedelta(days=3)).strftime(TS_FMT)
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute(
+            "INSERT OR REPLACE INTO bars (ts, o, h, l, c) VALUES (?, ?, ?, ?, ?)",
+            (bar["ts"], bar["o"], bar["h"], bar["l"], bar["c"]),
+        )
+        await db.execute("DELETE FROM bars WHERE ts < ?", (cutoff,))
+        await db.commit()
+
+
+def _parse_ts(ts: str) -> datetime:
+    return datetime.strptime(ts, TS_FMT).replace(tzinfo=timezone.utc)
+
+
+def bars_ok(bars: list[dict]) -> bool:
+    """Kamida 40 ta sham bor va oqimda katta uzilish yo'q."""
+    if len(bars) < 40:
+        return False
+    return (_parse_ts(bars[-1]["ts"]) - _parse_ts(bars[-40]["ts"])).total_seconds() <= 75 * 60
+
+
+# Strategiyalar
+def atr(bars: list[dict], n: int = 14) -> float | None:
+    if len(bars) < n + 1:
+        return None
+    trs = []
+    for i in range(len(bars) - n, len(bars)):
+        h, l, pc = bars[i]["h"], bars[i]["l"], bars[i - 1]["c"]
+        trs.append(max(h - l, abs(h - pc), abs(l - pc)))
+    return sum(trs) / n
+
+
+def pick_sl_pips(dist_pips: float) -> int | None:
+    """SL masofasini 10/15/20 pip ga yaxlitlaydi; 20 dan katta bo'lsa signal berilmaydi."""
+    for s in SL_STEPS:
+        if dist_pips <= s:
+            return s
+    return None
+
+
+def detect_signal(bars: list[dict]) -> dict | None:
+    """1) Likvidlik tuzog'i (stop-hunt) + qaytish, 2) kuchli impuls (displacement)."""
+    if len(bars) < 40:
+        return None
+    a = atr(bars)
+    if not a or a <= 0:
+        return None
+    last = bars[-1]
+    rng = last["h"] - last["l"]
+    body = abs(last["c"] - last["o"])
+    c = last["c"]
+
+    ref = bars[-32:-2]
+    sw_hi, sw_lo = max(b["h"] for b in ref), min(b["l"] for b in ref)
+    two = bars[-2:]
+    sweep_hi, sweep_lo = max(b["h"] for b in two), min(b["l"] for b in two)
+
+    if sweep_hi - sw_hi >= PIP_SIZE and c < sw_hi and c < last["o"] and body >= 0.5 * a:
+        s = pick_sl_pips((sweep_hi - c) / PIP_SIZE + 2)
+        if s:
+            return {
+                "side": "SELL", "strategy": "SWEEP", "entry": c, "sl_pips": s,
+                "reason": f"Narx yuqoridagi likvidlikni ({sw_hi:.2f}) yig‘ib, pastga qaytdi (stop-hunt).",
+            }
+    if sw_lo - sweep_lo >= PIP_SIZE and c > sw_lo and c > last["o"] and body >= 0.5 * a:
+        s = pick_sl_pips((c - sweep_lo) / PIP_SIZE + 2)
+        if s:
+            return {
+                "side": "BUY", "strategy": "SWEEP", "entry": c, "sl_pips": s,
+                "reason": f"Narx pastdagi likvidlikni ({sw_lo:.2f}) yig‘ib, yuqoriga qaytdi (stop-hunt).",
+            }
+
+    if rng > 0 and rng >= 2 * a and body >= 0.7 * rng:
+        ref10 = bars[-11:-1]
+        mid = (last["h"] + last["l"]) / 2
+        if c > max(b["h"] for b in ref10) and (last["h"] - c) <= 0.25 * rng:
+            s = pick_sl_pips((c - mid) / PIP_SIZE + 1)
+            if s:
+                return {
+                    "side": "BUY", "strategy": "IMPULSE", "entry": c, "sl_pips": s,
+                    "reason": "Kuchli yuqoriga impuls: narx oldingi High ni yirik sham bilan yorib o‘tdi.",
+                }
+        if c < min(b["l"] for b in ref10) and (c - last["l"]) <= 0.25 * rng:
+            s = pick_sl_pips((mid - c) / PIP_SIZE + 1)
+            if s:
+                return {
+                    "side": "SELL", "strategy": "IMPULSE", "entry": c, "sl_pips": s,
+                    "reason": "Kuchli pastga impuls: narx oldingi Low ni yirik sham bilan yorib o‘tdi.",
+                }
+    return None
+
+
+def detect_prealert(bars: list[dict]) -> dict | None:
+    """Narx likvidlik zonasiga (oxirgi High/Low) yaqinlashsa, signalga 1-2 daqiqa oldin ogohlantiradi."""
+    if len(bars) < 40:
+        return None
+    a = atr(bars)
+    if not a or a <= 0:
+        return None
+    last = bars[-1]
+    if last["h"] - last["l"] < 0.8 * a:
+        return None
+    ref = bars[-31:-1]
+    sw_hi, sw_lo = max(b["h"] for b in ref), min(b["l"] for b in ref)
+    near = PRE_ALERT_PIPS * PIP_SIZE
+    if sw_hi - last["c"] <= near and last["c"] >= sw_hi - near:
+        return {"side": "SELL", "level": sw_hi, "price": last["c"]}
+    if last["c"] - sw_lo <= near and last["c"] <= sw_lo + near:
+        return {"side": "BUY", "level": sw_lo, "price": last["c"]}
+    return None
+
+
+async def publish_auto_signal(det: dict) -> dict | None:
+    side, entry, s = det["side"], round(det["entry"], 2), det["sl_pips"]
+    sgn = 1 if side == "BUY" else -1
+    sl = round(entry - sgn * s * PIP_SIZE, 2)
+    tp1, tp2, tp3 = (round(entry + sgn * p * PIP_SIZE, 2) for p in TP_PIPS)
+    err = validate_levels(side, entry, sl, tp1, tp2)
+    if err:
+        log.warning("Avto-signal darajalari noto'g'ri: %s", err)
+        return None
+    z = ZONE_PIPS * PIP_SIZE
+    zone_lo, zone_hi = (round(entry - z, 2), entry) if side == "BUY" else (entry, round(entry + z, 2))
+    paper = 1 if await signal_mode() == "paper" else 0
+    sig, created = await create_gold_signal(
+        side, entry, sl, tp1, tp2, "",
+        tp3=tp3, zone_lo=zone_lo, zone_hi=zone_hi,
+        strategy=det["strategy"], reason=det["reason"], live=1, paper=paper,
+    )
+    if created:
+        await send_event(sig, render_gold_signal(sig), "gold")
+    return sig if created else None
+
+
+# Ochiq signallarni kuzatish: TP / SL / bez ubitka
+async def live_signals() -> list[dict]:
+    async with aiosqlite.connect(DB_NAME) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT * FROM gold_signals WHERE live = 1 ORDER BY id ASC")
+        return [dict(r) for r in await cur.fetchall()]
+
+
+async def has_open_live() -> bool:
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute("SELECT COUNT(*) FROM gold_signals WHERE live = 1 AND status = 'OPEN'")
+        return int((await cur.fetchone())[0]) > 0
+
+
+async def update_signal_fields(sig_id: int, **fields):
+    cols = ", ".join(f"{k} = ?" for k in fields)
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute(f"UPDATE gold_signals SET {cols} WHERE id = ?", (*fields.values(), sig_id))
+        await db.commit()
+
+
+async def track_one(sig: dict, bar: dict):
+    h, l, c = bar["h"], bar["l"], bar["c"]
+    buy = sig["side"] == "BUY"
+    entry = sig["entry"]
+    status = sig["status"]
+    be_active = bool(sig["be_sent"]) or status in ("TP1", "TP2")
+    stop = entry if be_active else sig["sl"]
+
+    # 1) Stop (konservativ: bir shamda ham stop, ham TP bo'lsa, stop birinchi deb olinadi)
+    if (l <= stop) if buy else (h >= stop):
+        if status == "OPEN":
+            new, changed = await set_gold_result(sig["id"], "BE" if sig["be_sent"] else "SL")
+            if changed:
+                await send_event(new, render_result_update(new), "result")
+        else:
+            await update_signal_fields(sig["id"], live=0)  # TP1/TP2 saqlanadi, kuzatuv tugaydi
+        return
+
+    # 2) TP darajalari
+    def reached(level: float) -> bool:
+        return (h >= level) if buy else (l <= level)
+
+    target = None
+    if sig.get("tp3") and reached(sig["tp3"]):
+        target = "TP3"
+    elif reached(sig["tp2"]):
+        target = "TP2"
+    elif reached(sig["tp1"]):
+        target = "TP1"
+    order = {"OPEN": 0, "TP1": 1, "TP2": 2, "TP3": 3}
+    if target and order[target] > order.get(status, 0):
+        new, changed = await set_gold_result(sig["id"], target, keep_live=(target != "TP3"))
+        if changed:
+            await send_event(new, render_result_update(new), "result")
+        return
+
+    # 3) Vaqt tugadi
+    age_min = (utc_now() - _parse_ts(sig["created_at"])).total_seconds() / 60
+    if age_min >= SIGNAL_MAX_MIN:
+        if status == "OPEN":
+            pips = round(((c - entry) if buy else (entry - c)) / PIP_SIZE, 1)
+            new, changed = await set_gold_result(sig["id"], "EXP", pips=pips)
+            if changed:
+                await send_event(new, render_result_update(new), "result")
+        else:
+            await update_signal_fields(sig["id"], live=0)
+        return
+
+    # 4) Bez ubitka ogohlantirishi: foyda bo'lib, keyin narx qaytsa
+    if status == "OPEN" and not sig["be_sent"]:
+        extreme = h if buy else l
+        prev = sig["mfe"] if sig["mfe"] is not None else entry
+        mfe = max(prev, extreme) if buy else min(prev, extreme)
+        if mfe != sig["mfe"]:
+            await update_signal_fields(sig["id"], mfe=mfe)
+        mfe_pips = abs(mfe - entry) / PIP_SIZE
+        pull = ((mfe - c) if buy else (c - mfe)) / PIP_SIZE
+        if mfe_pips >= BE_ARM_PIPS and pull >= BE_PULLBACK_PIPS:
+            await update_signal_fields(sig["id"], be_sent=1)
+            await send_event(sig, render_be_advice(sig, c), "be")
+
+
+async def count_today_auto() -> list[dict]:
+    rows = await gold_signals_for_day(local_now().date(), paper=None)
+    return [r for r in rows if (r.get("strategy") or "MANUAL") != "MANUAL"]
+
+
+async def engine_step():
+    now = utc_now()
+    if now.weekday() >= 5 or not (TRADE_START_UTC <= now.hour < TRADE_END_UTC):
+        return
+    if not bars_ok(BARS):
+        return
+    todays = await count_today_auto()
+    if len(todays) >= MAX_SIGNALS_PER_DAY or await has_open_live():
+        return
+    if todays:
+        last = max(_parse_ts(s["created_at"]) for s in todays)
+        if (now - last).total_seconds() < SIGNAL_COOLDOWN_MIN * 60:
+            return
+    det = detect_signal(BARS)
+    if det:
+        await publish_auto_signal(det)
+        return
+    pre = detect_prealert(BARS)
+    if pre:
+        key = f"{pre['side']}:{pre['level']:.1f}"
+        if time.monotonic() - _last_prealert.get(key, -1e9) >= 900:
+            _last_prealert[key] = time.monotonic()
+            await dispatch(render_prealert(pre), "prealert")
+
+
+async def process_bar(bar: dict):
+    async with _bar_lock:
+        try:
+            for sig in await live_signals():
+                await track_one(sig, bar)
+            await engine_step()
+        except Exception:
+            log.exception("Bar qayta ishlashda xato")
+
+
+# News signal: yangilikdan oldin
+async def send_news_signal(code: str, when_utc: datetime):
+    hist = await get_signal(code)
+    mins = max(round((when_utc - utc_now()).total_seconds() / 60), 1)
+    when_l = when_utc.astimezone(LOCAL_TZ).strftime("%H:%M")
+    head = (
+        f"{_time_line()}\n"
+        f"⏰ <b>{mins}</b> daqiqadan keyin <b>{html.escape(news_label(code))}</b> ({when_l})\n"
+        "📰 <b>News signal</b>\n\n"
+    )
+    await dispatch(head + hist["text"], "news")
+
+    fresh = (
+        bars_ok(BARS) and (utc_now() - _parse_ts(BARS[-1]["ts"])).total_seconds() < 300
+    )
+    if hist["bias"] in ("BUY", "SELL") and fresh and len(await count_today_auto()) < MAX_SIGNALS_PER_DAY:
+        await publish_auto_signal(
+            {
+                "side": hist["bias"], "strategy": "NEWS", "entry": BARS[-1]["c"], "sl_pips": SL_STEPS[-1],
+                "reason": f"{news_label(code)}: tarixiy ustunlik. Yangilik paytida spred kengayadi, shuning uchun SL {SL_STEPS[-1]} pip.",
+            }
+        )
+
+
+async def news_tick() -> list[int]:
+    now = utc_now()
+    horizon = (now + timedelta(minutes=NEWS_LEAD_MIN)).strftime(TS_FMT)
+    async with aiosqlite.connect(DB_NAME) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(
+            "SELECT * FROM news_schedule WHERE sent = 0 AND when_utc <= ? ORDER BY when_utc ASC", (horizon,)
+        )
+        rows = [dict(r) for r in await cur.fetchall()]
+        for r in rows:
+            await db.execute("UPDATE news_schedule SET sent = 1 WHERE id = ?", (r["id"],))
+        await db.commit()
+    done = []
+    for r in rows:
+        when = _parse_ts(r["when_utc"])
+        if when > now:  # yangilik hali chiqmagan bo'lsa yuboriladi
+            await send_news_signal(r["code"], when)
+            done.append(r["id"])
+    return done
+
+
+async def feed_watchdog():
+    global _last_feed_warn
+    now = utc_now()
+    if now.weekday() >= 5 or not (TRADE_START_UTC <= now.hour < TRADE_END_UTC):
+        return
+    age = None if not BARS else (now - _parse_ts(BARS[-1]["ts"])).total_seconds()
+    if (age is None or age > 600) and time.monotonic() - _last_feed_warn > 3600:
+        _last_feed_warn = time.monotonic()
+        await notify_admins(
+            "⚠️ TradingView'dan narx (bar) kelmayapti, avto-signallar to‘xtab qoldi. TradingView alert'ini tekshiring."
+        )
+
+
+async def news_loop():
+    while True:
+        try:
+            await news_tick()
+            await feed_watchdog()
+        except Exception:
+            log.exception("News/watchdog xatosi")
+        await asyncio.sleep(15)
+
+
+# Admin buyruqlari
+@dp.message(Command("mode"))
+async def cmd_mode(message: Message):
+    if not is_admin(message):
+        await send_safe_html(message, "Bu buyruq faqat admin uchun.")
+        return
+    parts = (message.text or "").split()
+    if len(parts) > 1:
+        v = parts[1].lower()
+        if v not in ("live", "paper"):
+            await send_safe_html(message, "Foydalanish: <code>/mode live</code> yoki <code>/mode paper</code>")
+            return
+        await set_setting("mode", v)
+    if await signal_mode() == "live":
+        txt = "🟢 <b>JONLI rejim</b>: avtomatik signallar obunachilarga yuboriladi."
+    else:
+        txt = (
+            "🧪 <b>SINOV rejimi</b>: avtomatik signallar faqat sizga keladi, natijalar hisoblanadi "
+            "(/paperreport). Obunachilarga yuborilmaydi."
+        )
+    await send_safe_html(message, txt + "\nO‘zgartirish: /mode live yoki /mode paper")
+
+
+@dp.message(Command("paperreport"))
+async def cmd_paperreport(message: Message):
+    if not is_admin(message):
+        await send_safe_html(message, "Bu buyruq faqat admin uchun.")
+        return
+    parts = (message.text or "").split()
+    try:
+        day = datetime.strptime(parts[1], "%Y-%m-%d").date() if len(parts) > 1 else local_now().date()
+    except ValueError:
+        await send_safe_html(message, "Foydalanish: <code>/paperreport 2026-12-16</code>")
+        return
+    await send_safe_html(message, await gold_report_text(day, scope="paper"))
+
+
+@dp.message(Command("addnews"))
+async def cmd_addnews(message: Message):
+    if not is_admin(message):
+        await send_safe_html(message, "Bu buyruq faqat admin uchun.")
+        return
+    parts = (message.text or "").split()
+    usage = (
+        "Foydalanish: <code>/addnews CPI 2026-12-17 16:30</code>\n"
+        f"(kod, sana, soat — {html.escape(BOT_TZ_NAME)} vaqti bilan). Kodlar: " + ", ".join(sorted(VALID_CODES))
+    )
+    if len(parts) < 4 or parts[1].upper() not in VALID_CODES:
+        await send_safe_html(message, usage)
+        return
+    try:
+        when = datetime.strptime(f"{parts[2]} {parts[3]}", "%Y-%m-%d %H:%M").replace(tzinfo=LOCAL_TZ)
+    except ValueError:
+        await send_safe_html(message, usage)
+        return
+    when_utc = when.astimezone(timezone.utc)
+    if when_utc <= utc_now():
+        await send_safe_html(message, "⚠️ Bu vaqt o‘tib ketgan.")
+        return
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute(
+            "INSERT INTO news_schedule (code, when_utc, created_at) VALUES (?, ?, ?)",
+            (parts[1].upper(), when_utc.strftime(TS_FMT), utc_now().strftime(TS_FMT)),
+        )
+        await db.commit()
+    await send_safe_html(
+        message,
+        f"✅ #{cur.lastrowid}: {html.escape(parts[1].upper())} {parts[2]} {parts[3]}. "
+        f"News signal {NEWS_LEAD_MIN} daqiqa oldin yuboriladi.",
+    )
+
+
+@dp.message(Command("news"))
+async def cmd_news(message: Message):
+    if not is_admin(message):
+        await send_safe_html(message, "Bu buyruq faqat admin uchun.")
+        return
+    async with aiosqlite.connect(DB_NAME) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(
+            "SELECT * FROM news_schedule WHERE sent = 0 AND when_utc > ? ORDER BY when_utc ASC LIMIT 15",
+            (utc_now().strftime(TS_FMT),),
+        )
+        rows = [dict(r) for r in await cur.fetchall()]
+    if not rows:
+        await send_safe_html(message, "Rejalashtirilgan yangilik yo‘q. Qo‘shish: /addnews CPI 2026-12-17 16:30")
+        return
+    lines = ["📰 <b>Rejalashtirilgan yangiliklar</b>"]
+    for r in rows:
+        t = _parse_ts(r["when_utc"]).astimezone(LOCAL_TZ).strftime("%d.%m.%Y %H:%M")
+        lines.append(f"#{r['id']} {html.escape(r['code'])} — {t}")
+    lines.append("\nO‘chirish: /delnews ID")
+    await send_safe_html(message, "\n".join(lines))
+
+
+@dp.message(Command("delnews"))
+async def cmd_delnews(message: Message):
+    if not is_admin(message):
+        await send_safe_html(message, "Bu buyruq faqat admin uchun.")
+        return
+    parts = (message.text or "").split()
+    if len(parts) < 2 or not parts[1].isdigit():
+        await send_safe_html(message, "Foydalanish: <code>/delnews 3</code>")
+        return
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute("DELETE FROM news_schedule WHERE id = ? AND sent = 0", (int(parts[1]),))
+        await db.commit()
+    await send_safe_html(message, "🗑 O‘chirildi." if cur.rowcount else "Bunday rejalashtirilgan yangilik topilmadi.")
+
+
+@dp.message(Command("status"))
+async def cmd_status(message: Message):
+    if not is_admin(message):
+        await send_safe_html(message, "Bu buyruq faqat admin uchun.")
+        return
+    mode = await signal_mode()
+    if BARS:
+        age = int((utc_now() - _parse_ts(BARS[-1]["ts"])).total_seconds() // 60)
+        feed = f"oxirgi sham {age} daqiqa oldin, jami {len(BARS)} ta ({'tayyor' if bars_ok(BARS) else 'hali yetarli emas'})"
+    else:
+        feed = "narx kelmagan"
+    todays = await count_today_auto()
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute("SELECT COUNT(*) FROM news_schedule WHERE sent = 0 AND when_utc > ?", (utc_now().strftime(TS_FMT),))
+        upcoming = int((await cur.fetchone())[0])
+    await send_safe_html(
+        message,
+        "🔧 <b>Bot holati</b>\n"
+        f"• Rejim: <b>{'JONLI' if mode == 'live' else 'SINOV'}</b>\n"
+        f"• Narx oqimi: {feed}\n"
+        f"• Bugungi avto-signallar: {len(todays)}/{MAX_SIGNALS_PER_DAY}\n"
+        f"• Rejalashtirilgan yangiliklar: {upcoming}",
+    )
+
+
+# --------------------------------------------------------------------------
 # Savol-javob (AI)
 # --------------------------------------------------------------------------
 def cooldown_left(user_id: int, seconds: int = 10) -> int:
@@ -1065,25 +1748,29 @@ NEWS_HELP = {
     "CORE_CPI": "Oziq-ovqat va yoqilg‘isiz inflyatsiya (asosiy ko‘rsatkich).",
     "GDP": "AQSh iqtisodiyoti o‘sishi (YaIM).",
 }
-NEWS_LIST_TEXT = "📰 <b>Yangiliklar</b>\n\nQaysi yangilik haqida bilmoqchisiz? Tanlang 👇"
+NEWS_LIST_TEXT = "📰 <b>News natijalar</b>\n\nQaysi yangilik haqida bilmoqchisiz? Tanlang 👇"
 
 START_TEXT = (
     "Assalomu alaykum! 👋\n"
     "Bu bot oltin (XAU/USD) bo‘yicha signal va muhim yangiliklar tahlilini beradi.\n\n"
     "🥇 <b>Gold Signal</b> — oxirgi signal\n"
     "📅 <b>Kunlik hisobot</b> — kun natijalari\n"
-    "📰 <b>Yangiliklar</b> — CPI, NFP va boshqalar tarixi hamda AI taxmini\n"
+    "📰 <b>News natijalar</b> — CPI, NFP va boshqalar tarixi hamda AI taxmini\n"
     "ℹ️ <b>Yordam</b> — bot haqida qisqacha\n\n"
     "Yangi signal chiqsa, sizga avtomatik yuboriladi. To‘xtatish: /stop"
 )
 HELP_TEXT = (
     "ℹ️ <b>Bot qanday ishlaydi</b>\n\n"
-    "🥇 <b>Gold Signal</b> — oltin bo‘yicha oxirgi signal: yo‘nalish (BUY/SELL), kirish narxi, SL va TP.\n"
-    "📅 <b>Kunlik hisobot</b> — kun davomida berilgan signallar natijasi (TP, SL, pip).\n"
-    "📰 <b>Yangiliklar</b> — CPI, NFP, FOMC kabi yangiliklardan keyin oltin qanday yurgani va AI taxmini.\n\n"
-    "Yangi signal chiqsa, avtomatik keladi. To‘xtatish: /stop, qayta yoqish: /start.\n"
+    "🥇 <b>Gold Signal</b> — oltin (XAU/USD) bo‘yicha oxirgi signal: BUY/SELL, kirish zonasi, SL va TP1/TP2/TP3.\n"
+    "Bot bozorni kuzatadi: kuchli harakat yoki bank manipulyatsiyasi (likvidlik yig‘ish) belgisi bo‘lsa, signal avtomatik keladi. "
+    "Kirishdan 1–2 daqiqa oldin ogohlantirish yuboriladi.\n"
+    "🛡 Narx foydadan qaytsa, “bez ubitka qiling” xabari keladi.\n\n"
+    "📅 <b>Kunlik hisobot</b> — kun davomida nechta TP, SL, bez ubitka bo‘lgani va pip natijasi.\n\n"
+    "📰 <b>News natijalar</b> — CPI, NFP, FOMC kabi yangiliklardan keyin oltin qanday yurgani va AI taxmini. "
+    "Yangilikdan bir necha daqiqa oldin news signal yuboriladi.\n\n"
+    "To‘xtatish: /stop, qayta yoqish: /start.\n"
     "Savolingiz bo‘lsa, shunchaki yozing, AI javob beradi.\n\n"
-    "⚠️ Bu moliyaviy maslahat emas. Risk o‘zingizda."
+    "⚠️ Bu moliyaviy maslahat emas. Risk o‘zingizda: SL ni doim qo‘ying."
 )
 
 
@@ -1154,6 +1841,12 @@ ADMIN_COMMANDS = PUBLIC_COMMANDS + [
     BotCommand(command="broadcast", description="Yangilik signalini hammaga yuborish"),
     BotCommand(command="addtest", description="Test yozuv qo‘shish"),
     BotCommand(command="cleartest", description="Test yozuvlarni o‘chirish"),
+    BotCommand(command="mode", description="Avto-signal rejimi: sinov yoki jonli"),
+    BotCommand(command="paperreport", description="Sinov rejimi hisoboti"),
+    BotCommand(command="addnews", description="Yangilik vaqtini qo‘shish"),
+    BotCommand(command="news", description="Rejalashtirilgan yangiliklar"),
+    BotCommand(command="delnews", description="Yangilikni o‘chirish"),
+    BotCommand(command="status", description="Bot holati va narx oqimi"),
 ]
 
 
@@ -1298,8 +1991,10 @@ async def send_history(callback: CallbackQuery):
     await send_safe_html(callback.message, header + "\n".join(items), reply_markup=news_back_kb(code))
 
 
-@dp.message(F.text == NEWS_LABEL)
+@dp.message(F.text.in_([NEWS_LABEL, OLD_NEWS_LABEL]))
 async def news_menu(message: Message):
+    if message.text == OLD_NEWS_LABEL:
+        await message.answer("Menyu yangilandi 👇", reply_markup=main_menu)
     await send_safe_html(message, NEWS_LIST_TEXT, reply_markup=news_list_kb())
 
 
@@ -1416,7 +2111,7 @@ async def cmd_signal(message: Message):
         message,
         f"✅ Signal #{sig['id']} yuborildi: {sent} ta, xato: {failed} ta.\n"
         "Natija chiqqach, pastdagi tugmalardan birini bosing:",
-        reply_markup=result_kb(sig["id"]),
+        reply_markup=result_kb(sig["id"], bool(sig.get("tp3"))),
     )
 
 
@@ -1430,7 +2125,7 @@ async def cmd_open(message: Message):
         await send_safe_html(message, "Ochiq signal yo‘q.")
         return
     for sig in reversed(rows):
-        await send_safe_html(message, render_gold_signal(sig), reply_markup=result_kb(sig["id"]))
+        await send_safe_html(message, render_gold_signal(sig), reply_markup=result_kb(sig["id"], bool(sig.get("tp3"))))
 
 
 @dp.message(Command("result"))
@@ -1552,6 +2247,26 @@ async def health_check(request: web.Request):
     return web.json_response({"ok": True, "status": "running"})
 
 
+async def _wh_bar(payload: dict) -> web.Response:
+    """TradingView har minut sham yopilganda yuboradi: {"type":"bar","o":..,"h":..,"l":..,"c":..}"""
+    try:
+        def pick(*keys):
+            for k in keys:
+                if payload.get(k) is not None:
+                    return float(payload[k])
+            raise KeyError(keys[0])
+
+        o, h, l, c = pick("o", "open"), pick("h", "high"), pick("l", "low"), pick("c", "close")
+    except (KeyError, ValueError, TypeError):
+        return web.json_response({"ok": False, "error": "o, h, l, c kerak"}, status=400)
+    if min(o, h, l, c) <= 0 or h < max(o, c, l) or l > min(o, c, h):
+        return web.json_response({"ok": False, "error": "noto'g'ri sham ma'lumoti"}, status=400)
+    bar = {"ts": utc_now().strftime(TS_FMT), "o": o, "h": h, "l": l, "c": c}
+    await store_bar(bar)
+    _spawn(process_bar(bar))
+    return web.json_response({"ok": True})
+
+
 async def _wh_gold_signal(payload: dict) -> web.Response:
     try:
         side = normalize_side(payload.get("side") or payload.get("direction") or payload.get("action"))
@@ -1598,6 +2313,8 @@ async def tv_webhook(request: web.Request):
         return web.json_response({"ok": False, "error": "unauthorized"}, status=401)
 
     kind = str(payload.get("type") or "event").lower().strip()
+    if kind == "bar":
+        return await _wh_bar(payload)
     if kind == "signal":
         return await _wh_gold_signal(payload)
     if kind == "result":
@@ -1658,12 +2375,14 @@ async def start_web() -> web.AppRunner:
 
 async def main():
     await init_db()
+    await load_bars()
     await setup_commands()
     runner = await start_web()
     _spawn(daily_report_loop())
     if not ADMIN_IDS:
         log.warning("ADMIN_IDS berilmagan: statistika va admin buyruqlari ishlamaydi.")
     _spawn(daily_stats_loop())
+    _spawn(news_loop())
     try:
         await dp.start_polling(bot)
     finally:
