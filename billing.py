@@ -57,8 +57,12 @@ async def init_db():
             user_id INTEGER PRIMARY KEY, plan TEXT, expires_at TEXT);
         CREATE TABLE IF NOT EXISTS payments(
             id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, plan TEXT,
-            status TEXT DEFAULT 'PENDING', created_at TEXT);
+            status TEXT DEFAULT 'PENDING', created_at TEXT, file_uid TEXT);
         """)
+        try:
+            await db.execute("ALTER TABLE payments ADD COLUMN file_uid TEXT")
+        except Exception:
+            pass
         await db.commit()
 
 
@@ -125,6 +129,16 @@ def tariffs_kb() -> InlineKeyboardMarkup:
 
 
 # ---------------------------------------------------------------- to'lov oqimi
+MAX_PENDING_PER_USER = 3
+
+
+def _review_kb(pid: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✅ Tasdiqlash", callback_data=f"pay_ok:{pid}"),
+        InlineKeyboardButton(text="❌ Rad etish", callback_data=f"pay_no:{pid}"),
+    ]])
+
+
 @router.callback_query(F.data.startswith("buy:"))
 async def on_buy(cb: CallbackQuery, state: FSMContext):
     key = cb.data.split(":")[1]
@@ -132,14 +146,27 @@ async def on_buy(cb: CallbackQuery, state: FSMContext):
     await cb.answer()
     if not plan:
         return
+    async with aiosqlite.connect(DB) as db:
+        pend = (await (await db.execute(
+            "SELECT COUNT(*) FROM payments WHERE user_id=? AND status='PENDING'",
+            (cb.from_user.id,))).fetchone())[0]
+        if pend >= MAX_PENDING_PER_USER:
+            return await cb.message.answer("Sizda tekshirilayotgan so'rovlar bor. Admin javobini kuting.")
+        cur = await db.execute(
+            "INSERT INTO payments(user_id, plan, status, created_at) VALUES(?,?,?,?)",
+            (cb.from_user.id, key, "AWAITING", now().isoformat()))
+        pid = cur.lastrowid
+        await db.commit()
     await state.set_state(PayState.waiting_receipt)
-    await state.update_data(plan=key)
+    await state.update_data(plan=key, pid=pid)
     pay = PAY_DETAILS or "To'lov rekvizitlari hali kiritilmagan. Admin bilan bog'laning."
     await cb.message.answer(
-        f"✅ Tanlandi: <b>{plan['name']}</b> — ${plan['price']} / {plan['period']}\n\n"
+        f"✅ Tanlandi: <b>{plan['name']}</b> — <b>${plan['price']}</b> / {plan['period']}\n\n"
         f"💳 <b>To'lov rekvizitlari:</b>\n{html.escape(pay)}\n\n"
-        "To'lovni qilgach, <b>chekni (skrinshot) rasm qilib shu yerga yuboring</b>. "
-        "Admin tekshirib, obunangizni yoqadi.\nBekor qilish: /cancel",
+        f"🔖 To'lov izohiga shu kodni yozing: <b>P{pid}</b>\n\n"
+        "To'lovdan so'ng <b>chekni (skrinshot) rasm qilib shu yerga yuboring</b>. Chekda summa, sana va "
+        "kod ko'rinishi kerak. Admin to'lov hisobiga tushganini tekshirib, obunani yoqadi.\n"
+        "Bekor qilish: /cancel",
         parse_mode="HTML",
     )
 
@@ -152,29 +179,45 @@ async def on_cancel(m: Message, state: FSMContext):
 
 @router.message(PayState.waiting_receipt, F.photo | F.document)
 async def on_receipt(m: Message, state: FSMContext):
-    key = (await state.get_data()).get("plan")
+    data = await state.get_data()
+    key, pid = data.get("plan"), data.get("pid")
     await state.clear()
     plan = PLANS.get(key)
-    if not plan:
+    if not plan or not pid:
         return await m.answer("Xatolik, tarifni qaytadan tanlang.")
+    file_uid = m.photo[-1].file_unique_id if m.photo else m.document.file_unique_id
     async with aiosqlite.connect(DB) as db:
-        cur = await db.execute(
-            "INSERT INTO payments(user_id, plan, created_at) VALUES(?,?,?)",
-            (m.from_user.id, key, now().isoformat()))
-        pid = cur.lastrowid
-        await db.commit()
-    kb = InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="✅ Tasdiqlash", callback_data=f"pay_ok:{pid}"),
-        InlineKeyboardButton(text="❌ Rad etish", callback_data=f"pay_no:{pid}"),
-    ]])
-    caption = (f"💳 To'lov so'rovi #{pid}\nFoydalanuvchi: {m.from_user.id} "
-               f"@{m.from_user.username or '-'}\nTarif: {plan['name']} (${plan['price']} / {plan['period']})")
+        dup = await (await db.execute(
+            "SELECT id FROM payments WHERE file_uid=? AND id!=? AND status IN ('PENDING','APPROVED')",
+            (file_uid, pid))).fetchone()
+        if dup:
+            await db.execute("UPDATE payments SET status='REJECTED', file_uid=? WHERE id=?", (file_uid, pid))
+            await db.commit()
+        else:
+            await db.execute(
+                "UPDATE payments SET status='PENDING', file_uid=? WHERE id=? AND status='AWAITING'",
+                (file_uid, pid))
+            await db.commit()
+    if dup:
+        for admin in ADMIN_IDS:
+            try:
+                await m.bot.send_message(
+                    admin, f"⚠️ Takroriy chek avtomatik rad etildi: foydalanuvchi {m.from_user.id} "
+                           f"@{m.from_user.username or '-'}, P{pid} (avval P{dup[0]} da yuborilgan).")
+            except Exception:
+                pass
+        return await m.answer("❌ Bu chek avval yuborilgan, qabul qilinmaydi. Yangi to'lov cheki yuboring.")
+    caption = (f"💳 To'lov so'rovi P{pid}\nFoydalanuvchi: {m.from_user.id} @{m.from_user.username or '-'}\n"
+               f"Tarif: {plan['name']} — kutilayotgan summa ${plan['price']} / {plan['period']}\n"
+               f"Izoh kodi: P{pid}\n\n"
+               "⚠️ Bot chekning haqiqiyligini tekshira olmaydi. Pul hisobingizga tushganini "
+               "o'zingiz tekshirib, keyin tasdiqlang.")
     for admin in ADMIN_IDS:
         try:
-            await m.copy_to(admin, caption=caption, reply_markup=kb)
+            await m.copy_to(admin, caption=caption, reply_markup=_review_kb(pid))
         except Exception:
             pass
-    await m.answer("📨 Chek adminga yuborildi. Tasdiqlangach sizga xabar keladi.")
+    await m.answer("📨 Chek adminga yuborildi. Pul hisobga tushganini tekshirgach, obunangiz yoqiladi.")
 
 
 @router.message(PayState.waiting_receipt, F.text & ~F.text.startswith("/"))
@@ -215,7 +258,36 @@ async def _finish(cb: CallbackQuery, bot: Bot, approve: bool):
 
 
 @router.callback_query(F.data.startswith("pay_ok:"))
-async def pay_ok(cb: CallbackQuery, bot: Bot):
+async def pay_ok(cb: CallbackQuery):
+    """Birinchi bosish: ikkinchi tasdiq so'raydi (xato bosib yuborishdan saqlaydi)."""
+    if cb.from_user.id not in ADMIN_IDS:
+        return await cb.answer("Ruxsat yo'q", show_alert=True)
+    pid = int(cb.data.split(":")[1])
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✅ Ha, pul hisobimga tushdi", callback_data=f"pay_yes:{pid}"),
+        InlineKeyboardButton(text="↩️ Orqaga", callback_data=f"pay_back:{pid}"),
+    ]])
+    try:
+        await cb.message.edit_reply_markup(reply_markup=kb)
+    except Exception:
+        pass
+    await cb.answer("Avval to'lov hisobingizga tushganini tekshiring!", show_alert=True)
+
+
+@router.callback_query(F.data.startswith("pay_back:"))
+async def pay_back(cb: CallbackQuery):
+    if cb.from_user.id not in ADMIN_IDS:
+        return await cb.answer("Ruxsat yo'q", show_alert=True)
+    pid = int(cb.data.split(":")[1])
+    try:
+        await cb.message.edit_reply_markup(reply_markup=_review_kb(pid))
+    except Exception:
+        pass
+    await cb.answer()
+
+
+@router.callback_query(F.data.startswith("pay_yes:"))
+async def pay_yes(cb: CallbackQuery, bot: Bot):
     await _finish(cb, bot, True)
 
 
