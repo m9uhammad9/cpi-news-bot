@@ -67,7 +67,9 @@ async def init_db():
 
 
 async def get_sub(uid: int) -> dict | None:
-    """Faol obuna bo'lsa {'plan','expires_at'}, aks holda None."""
+    """Faol obuna bo'lsa {'plan','expires_at'}, aks holda None. Adminlar doim VIP hisoblanadi."""
+    if uid in ADMIN_IDS:
+        return {"plan": "VIP", "expires_at": dt.datetime(2099, 12, 31), "admin": True}
     async with aiosqlite.connect(DB) as db:
         row = await (await db.execute(
             "SELECT plan, expires_at FROM subs WHERE user_id=?", (uid,))).fetchone()
@@ -75,6 +77,10 @@ async def get_sub(uid: int) -> dict | None:
         return None
     exp = dt.datetime.fromisoformat(row[1])
     return {"plan": row[0], "expires_at": exp} if exp > now() else None
+
+
+def expiry_text(sub: dict) -> str:
+    return "cheksiz (admin)" if sub.get("admin") else f"{sub['expires_at']:%Y-%m-%d} gacha"
 
 
 async def active_ids() -> set[int]:
