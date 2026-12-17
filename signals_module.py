@@ -50,6 +50,13 @@ _last_price: float | None = None
 _last_price_at: dt.datetime | None = None
 _gemini = None
 _last_report_date: str | None = None
+_record_history = None       # main.py dagi add_event funksiyasi (tarixni avtomatik yozish uchun)
+_cal_status = {"at": None, "added": 0, "error": None}
+TRACK_MIN = 30               # news'dan keyin necha daqiqa narx harakati yoziladi (tarix uchun)
+
+
+def _is_test(name: str) -> bool:
+    return str(name).upper().startswith("TEST")
 
 
 def now() -> dt.datetime:
@@ -72,7 +79,7 @@ async def init_db():
         CREATE TABLE IF NOT EXISTS events(
             id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, ts TEXT,
             stage INTEGER DEFAULT 0, bias TEXT, reason TEXT,
-            ref_price REAL, outcome TEXT);
+            ref_price REAL, outcome TEXT, tracked INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS signals(
             id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT, event TEXT,
             side TEXT, entry REAL, sl_pips INTEGER,
@@ -80,10 +87,13 @@ async def init_db():
             max_pips REAL DEFAULT 0, status TEXT DEFAULT 'OPEN', pips REAL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS deliveries(
             signal_id INTEGER, user_id INTEGER, plan TEXT);
+        CREATE TABLE IF NOT EXISTS news_track(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, event_id INTEGER, name TEXT,
+            ref_price REAL, start_ts TEXT, hi REAL, lo REAL, done INTEGER DEFAULT 0);
         """)
         # eski versiyadagi bazalar uchun ustunlarni qo'shamiz
         for col, typ in (("stage", "INTEGER DEFAULT 0"), ("bias", "TEXT"), ("reason", "TEXT"),
-                         ("ref_price", "REAL"), ("outcome", "TEXT")):
+                         ("ref_price", "REAL"), ("outcome", "TEXT"), ("tracked", "INTEGER DEFAULT 0")):
             try:
                 await db.execute(f"ALTER TABLE events ADD COLUMN {col} {typ}")
             except Exception:
@@ -131,13 +141,14 @@ async def notify_admins(bot: Bot, text: str):
         await _send(bot, a, text)
 
 
-async def broadcast(bot: Bot, text: str, kind: str = "subs", text_pro: str | None = None):
+async def broadcast(bot: Bot, text: str, kind: str = "subs", text_pro: str | None = None,
+                    test: bool = False):
     """kind: 'subs' (obunachilar, VIP birinchi), 'remind' (obunachilar + eslatma yoqganlar).
-    text_pro berilsa, Pro va VIP shu matnni oladi."""
-    m = await plans_map()
+    text_pro berilsa, Pro va VIP shu matnni oladi. test=True bo'lsa faqat adminlarga."""
+    m = {a: "VIP" for a in ADMIN_IDS} if test else await plans_map()
     for uid, plan in _ordered(m):
         await _send(bot, uid, text_pro if (text_pro and plan in ("PRO", "VIP")) else text)
-    if kind == "remind":
+    if kind == "remind" and not test:
         async with aiosqlite.connect(DB) as db:
             rows = await (await db.execute("SELECT user_id FROM reminders")).fetchall()
         for (uid,) in rows:
@@ -158,7 +169,7 @@ async def today_signal_count() -> int:
     today = now().date().isoformat()
     async with aiosqlite.connect(DB) as db:
         return (await (await db.execute(
-            "SELECT COUNT(*) FROM signals WHERE substr(created_at,1,10)=?", (today,))).fetchone())[0]
+            "SELECT COUNT(*) FROM signals WHERE substr(created_at,1,10)=? AND event NOT LIKE 'TEST%'", (today,))).fetchone())[0]
 
 
 # ---------------------------------------------------------------- eslatma / yo'nalish
@@ -196,6 +207,8 @@ async def decide_side(event: str, price: float) -> tuple[str | None, str]:
         "SEBAB: 1-2 qisqa gap"
     )
     ans = (await _gemini(prompt)).strip()
+    if not ans:
+        return None, "ERROR"   # Gemini javob bermadi (kalit/model/limit muammosi)
     m = re.search(r"SIDE\s*:\s*\**\s*(BUY|SELL|SKIP)", ans.upper())
     side = m.group(1) if m and m.group(1) != "SKIP" else None
     r = re.search(r"SEBAB\s*:\s*(.+)", ans, re.I | re.S)
@@ -208,7 +221,7 @@ async def send_reminder(bot: Bot, name: str, left: float):
         f"⏰ {name} news'ga ≈{max(1, round(left))} daqiqa qoldi!\n"
         f"{BIAS_MIN} daqiqa qolganda BUY/SELL yo'nalishi, news chiqqach narx tasdiqlasa "
         "kirish, SL va TP signali Gold signal obunachilariga yuboriladi.",
-        "remind")
+        "remind", test=_is_test(name))
 
 
 async def send_bias(bot: Bot, ev: dict):
@@ -220,8 +233,13 @@ async def send_bias(bot: Bot, ev: dict):
     if await today_signal_count() >= MAX_SIGNALS_PER_DAY:
         return await _set_event(ev["id"], stage=4, outcome="LIMIT")
     side, reason = await decide_side(name, price)
+    if reason == "ERROR":
+        err = getattr(_gemini, "last_error", None) or "noma'lum xato"
+        await notify_admins(bot, f"⚠️ {name}: Gemini javob bermadi ({err}). Signal berilmadi. /diag ni tekshiring.")
+        return await _set_event(ev["id"], stage=4, outcome="SKIP")
     if side is None:
-        await broadcast(bot, f"📊 {name}: aniq yo'nalish yo'q, bu news bo'yicha signal bo'lmaydi.")
+        await broadcast(bot, f"📊 {name}: aniq yo'nalish yo'q, bu news bo'yicha signal bo'lmaydi.",
+                        test=_is_test(name))
         return await _set_event(ev["id"], stage=4, outcome="SKIP")
     icon = "🟢 BUY" if side == "BUY" else "🔴 SELL"
     base = (f"📊 {name} — {BIAS_MIN} daqiqadan keyin chiqadi\n\n"
@@ -229,7 +247,7 @@ async def send_bias(bot: Bot, ev: dict):
             "⚠️ Bu hali signal EMAS, kirmang! Kirish, SL va TP news chiqqandan keyin, "
             "narx taxminni tasdiqlasagina yuboriladi.")
     pro = base + (f"\n\n💡 Sabab: {reason}" if reason else "")
-    await broadcast(bot, base, text_pro=pro)
+    await broadcast(bot, base, text_pro=pro, test=_is_test(name))
     await _set_event(ev["id"], stage=2, bias=side, reason=reason)
 
 
@@ -245,10 +263,10 @@ async def resolve_event(bot: Bot, ev: dict):
         await create_signal(bot, name, side, price)
         outcome = "SIGNAL"
     elif mv <= -CONFIRM_PIPS:
-        await broadcast(bot, f"❌ {name}: taxmin tasdiqlanmadi, narx teskari yurdi. Kirmang.")
+        await broadcast(bot, f"❌ {name}: taxmin tasdiqlanmadi, narx teskari yurdi. Kirmang.", test=_is_test(name))
         outcome = "CANCEL"
     else:
-        await broadcast(bot, f"⚪️ {name}: aniq harakat yo'q. Kirmang.")
+        await broadcast(bot, f"⚪️ {name}: aniq harakat yo'q. Kirmang.", test=_is_test(name))
         outcome = "NOMOVE"
     await _set_event(ev["id"], stage=4, outcome=outcome)
 
@@ -275,7 +293,7 @@ async def create_signal(bot: Bot, event: str, side: str, entry: float):
             f"TP3: {tps[2]:.2f} ({TP_PIPS[2]} pips)\n\n"
             "TP1 ga yetsa SL kirish narxiga (breakeven) ko'chiriladi.\n"
             "⚠️ News paytida spread kengayadi va slippage bo'ladi. Natija kafolatlanmaydi, risk o'zingizda.")
-    m = await plans_map()
+    m = {a: "VIP" for a in ADMIN_IDS} if _is_test(event) else await plans_map()
     for uid, plan in _ordered(m):          # VIP birinchi
         if n >= PLAN_DAILY_CAP.get(plan, 0):
             continue                        # tarifning kunlik limiti
@@ -290,6 +308,9 @@ async def update_price(bot: Bot, price: float):
     """TradingView webhook narx yuborganda shuni chaqiring."""
     global _last_price, _last_price_at
     _last_price, _last_price_at = price, now()
+    async with aiosqlite.connect(DB) as db:   # tarix uchun yuqori/past narxni yangilaymiz
+        await db.execute("UPDATE news_track SET hi=MAX(hi,?), lo=MIN(lo,?) WHERE done=0", (price, price))
+        await db.commit()
     msgs: list[tuple[int, str]] = []
     async with aiosqlite.connect(DB) as db:
         rows = await (await db.execute(
@@ -328,11 +349,11 @@ async def build_report(include_users: bool = True) -> str:
     async with aiosqlite.connect(DB) as db:
         rows = await (await db.execute(
             "SELECT created_at,event,side,status,pips,max_pips,tp1,tp2,tp3 FROM signals "
-            "WHERE substr(created_at,1,10)=? ORDER BY id", (today,))).fetchall()
+            "WHERE substr(created_at,1,10)=? AND event NOT LIKE 'TEST%' ORDER BY id", (today,))).fetchall()
         new = (await (await db.execute(
             "SELECT COUNT(*) FROM users WHERE substr(joined_at,1,10)=?", (today,))).fetchone())[0]
         cancelled = (await (await db.execute(
-            "SELECT COUNT(*) FROM events WHERE substr(ts,1,10)=? AND outcome IN ('CANCEL','NOMOVE')",
+            "SELECT COUNT(*) FROM events WHERE substr(ts,1,10)=? AND outcome IN ('CANCEL','NOMOVE') AND name NOT LIKE 'TEST%'",
             (today,))).fetchone())[0]
     users_line = f"🆕 Yangi foydalanuvchilar: {new}\n" if include_users else ""
     canc_line = f"Bekor qilingan news: {cancelled}\n" if cancelled else ""
@@ -356,9 +377,9 @@ async def build_week() -> str:
     since = (now() - dt.timedelta(days=7)).isoformat()
     async with aiosqlite.connect(DB) as db:
         rows = await (await db.execute(
-            "SELECT status,pips,tp1,tp2,tp3 FROM signals WHERE created_at>=?", (since,))).fetchall()
+            "SELECT status,pips,tp1,tp2,tp3 FROM signals WHERE created_at>=? AND event NOT LIKE 'TEST%'", (since,))).fetchall()
         cancelled = (await (await db.execute(
-            "SELECT COUNT(*) FROM events WHERE ts>=? AND outcome IN ('CANCEL','NOMOVE')",
+            "SELECT COUNT(*) FROM events WHERE ts>=? AND outcome IN ('CANCEL','NOMOVE') AND name NOT LIKE 'TEST%'",
             (since,))).fetchone())[0]
     if not rows:
         return "📈 Oxirgi 7 kunda tasdiqlangan signal bo'lmadi."
@@ -393,14 +414,131 @@ async def calendar_loop(bot: Bot):
         try:
             added = await sync_calendar()
             logging.info("kalendar yangilandi, yangi news: %s", added)
+            _cal_status.update(at=now(), added=added, error=None)
             failed_notified = False
-        except Exception:
+        except Exception as e:
             logging.exception("kalendarni olib bo'lmadi")
+            _cal_status.update(at=now(), error=f"{type(e).__name__}: {str(e)[:150]}")
             if not failed_notified:
                 failed_notified = True
                 await notify_admins(bot, "⚠️ Iqtisodiy kalendarni olib bo'lmadi. Keyingi urinishda qayta uriniladi. "
                                          "Zarur bo'lsa /addnews bilan qo'lda qo'shing.")
         await asyncio.sleep(CALENDAR_SYNC_SEC)
+
+
+# ---------------------------------------------------------------- tarixni avtomatik yozish
+def codes_for(name: str) -> list[str]:
+    n = name.lower()
+    out = []
+    if "core cpi" in n:
+        out.append("CORE_CPI")
+    if re.search(r"\bcpi\b", n.replace("core cpi", "")):
+        out.append("CPI")
+    if "nfp" in n or "non-farm" in n:
+        out.append("NFP")
+    if "fomc" in n or "federal funds" in n:
+        out.append("FOMC")
+    if "ppi" in n:
+        out.append("PPI")
+    if "gdp" in n:
+        out.append("GDP")
+    return out
+
+
+async def process_tracking():
+    """Har bir news chiqqanda narxni yozib boradi va TRACK_MIN dan keyin tarixga qo'shadi."""
+    t = now()
+    async with aiosqlite.connect(DB) as db:
+        db.row_factory = aiosqlite.Row
+        new = [dict(r) for r in await (await db.execute(
+            "SELECT * FROM events WHERE tracked=0 AND ts <= ? AND ts > ?",
+            (t.isoformat(), (t - dt.timedelta(minutes=3)).isoformat()))).fetchall()]
+    for ev in new:
+        await _set_event(ev["id"], tracked=1)
+        price = fresh_price()
+        if price is None or _is_test(ev["name"]) or not codes_for(ev["name"]):
+            continue
+        async with aiosqlite.connect(DB) as db:
+            await db.execute(
+                "INSERT INTO news_track(event_id,name,ref_price,start_ts,hi,lo) VALUES(?,?,?,?,?,?)",
+                (ev["id"], ev["name"], price, t.isoformat(), price, price))
+            await db.commit()
+    async with aiosqlite.connect(DB) as db:
+        db.row_factory = aiosqlite.Row
+        due = [dict(r) for r in await (await db.execute(
+            "SELECT * FROM news_track WHERE done=0 AND start_ts <= ?",
+            ((t - dt.timedelta(minutes=TRACK_MIN)).isoformat(),))).fetchall()]
+    for r in due:
+        final = fresh_price()
+        started = dt.datetime.fromisoformat(r["start_ts"])
+        if final is None:
+            if (t - started).total_seconds() > (TRACK_MIN + 15) * 60:   # narx kelmadi, voz kechamiz
+                async with aiosqlite.connect(DB) as db:
+                    await db.execute("UPDATE news_track SET done=1 WHERE id=?", (r["id"],))
+                    await db.commit()
+            continue
+        ref, hi, lo = r["ref_price"], r["hi"], r["lo"]
+        up, dn = hi - ref, ref - lo
+        if up >= dn:
+            direction, move, otkat = "▲", up, max(0.0, hi - final)
+        else:
+            direction, move, otkat = "▼", dn, max(0.0, final - lo)
+        if _record_history:
+            for code in codes_for(r["name"]):
+                await _record_history(
+                    news_code=code, event_date=r["start_ts"][:10], year=int(r["start_ts"][:4]),
+                    price=ref, direction=direction, move_pts=round(move, 2), otkat_pts=round(otkat, 2),
+                    extra_info=f"avto ({TRACK_MIN} daq)", created_at=t.strftime("%Y-%m-%d %H:%M"))
+        async with aiosqlite.connect(DB) as db:
+            await db.execute("UPDATE news_track SET done=1 WHERE id=?", (r["id"],))
+            await db.commit()
+
+
+# ---------------------------------------------------------------- diagnostika
+async def diag_lines() -> str:
+    t = now()
+    if _last_price is None or _last_price_at is None:
+        price_line = "💲 Narx: YO'Q (TradingView webhook kelmayapti!)"
+    else:
+        age = int((t - _last_price_at).total_seconds())
+        state = "yangi ✅" if fresh_price() is not None else "ESKI ❌ (signal berilmaydi)"
+        price_line = f"💲 Narx: {_last_price} ({age} soniya oldin, {state})"
+    async with aiosqlite.connect(DB) as db:
+        upcoming = (await (await db.execute("SELECT COUNT(*) FROM events WHERE ts>?", (t.isoformat(),))).fetchone())[0]
+        tracking = (await (await db.execute("SELECT COUNT(*) FROM news_track WHERE done=0")).fetchone())[0]
+        users = (await (await db.execute("SELECT COUNT(*) FROM users")).fetchone())[0]
+    nxt = await next_event()
+    plans = await billing.active_plans()
+    cal_at = _cal_status["at"]
+    if cal_at is None:
+        cal = "hali yangilanmagan"
+    elif _cal_status["error"]:
+        cal = f"XATO: {_cal_status['error']}"
+    else:
+        cal = f"{cal_at:%H:%M} UTC da yangilandi, yangi: {_cal_status['added']}"
+    err = getattr(_gemini, "last_error", None)
+    gem = "ishlayapti ✅" if _gemini and not err else f"XATO: {err}" if err else "ulanmagan"
+    nxt_line = f"{nxt[0]} — {nxt[1]:%Y-%m-%d %H:%M} UTC" if nxt else "yo'q"
+    return (f"🩺 Diagnostika\n\n{price_line}\n"
+            f"📅 Kalendar: {cal}\n"
+            f"📅 Kelgusi news'lar: {upcoming} ta, eng yaqini: {nxt_line}\n"
+            f"🤖 Gemini: {gem}\n"
+            f"💎 Faol obunachilar: {len(plans)}\n"
+            f"👥 Foydalanuvchilar: {users}\n"
+            f"📈 Narx yozilayotgan news'lar: {tracking}")
+
+
+@router.message(Command("testnews"))
+async def cmd_testnews(m: Message):
+    """Admin: butun zanjirni sinash. 6 daqiqadan keyingi TEST news; xabarlar faqat adminlarga boradi."""
+    if m.from_user.id not in ADMIN_IDS:
+        return
+    ts = now() + dt.timedelta(minutes=6)
+    async with aiosqlite.connect(DB) as db:
+        await db.execute("INSERT INTO events(name, ts) VALUES(?,?)", ("TEST", ts.isoformat()))
+        await db.commit()
+    await m.answer(f"🧪 TEST news {ts:%H:%M} UTC ga qo'yildi. Faqat sizga xabar keladi: 5 daqiqa oldin eslatma, "
+                   "3 daqiqa oldin yo'nalish, so'ng tasdiqlash. Kelmasa /diag ni tekshiring.")
 
 
 # ---------------------------------------------------------------- scheduler
@@ -443,6 +581,7 @@ async def scheduler(bot: Bot):
     while True:
         try:
             await process_events(bot)
+            await process_tracking()
             t = now()
             if t.hour >= REPORT_HOUR_UTC and _last_report_date != t.date().isoformat():
                 _last_report_date = t.date().isoformat()
@@ -532,9 +671,10 @@ async def cmd_lot(m: Message):
                    "(1 lot = 100 oz deb hisoblandi; brokeringizda kontrakt hajmini tekshiring.)")
 
 
-async def setup(bot: Bot, dp: Dispatcher, gemini_ask):
-    global _gemini
+async def setup(bot: Bot, dp: Dispatcher, gemini_ask, record_history=None):
+    global _gemini, _record_history
     _gemini = gemini_ask
+    _record_history = record_history
     await init_db()
     await billing.init_db()
     dp.include_router(router)
