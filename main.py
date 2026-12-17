@@ -546,7 +546,7 @@ async def cmd_diag(message: Message):
     async with aiosqlite.connect(DB_NAME) as db:
         n = (await (await db.execute("SELECT COUNT(*) FROM cpi_events")).fetchone())[0]
     txt = await sm.diag_lines()
-    txt += (f"\n📜 Tarix yozuvlari: {n} ta\n🤖 Model: {GEMINI_MODEL}\n"
+    txt += (f"\n👑 Admin ID lar: {sorted(sm.ADMIN_IDS)}\n📜 Tarix yozuvlari: {n} ta\n🤖 Model: {GEMINI_MODEL}\n"
             f"🗄 Bazalar: {DB_NAME} | {sm.DB} | {billing.DB}\n"
             "(Railway'da bu yo'llar Volume ichida bo'lmasa, har deployda ma'lumot o'chadi.)")
     await message.answer(txt)
