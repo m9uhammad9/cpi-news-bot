@@ -25,7 +25,7 @@ from aiogram.types import (
 )
 
 DB = os.getenv("BILLING_DB_PATH", "billing.db")
-ADMIN_IDS = {6328362853}
+ADMIN_IDS = {int(x) for x in os.getenv("ADMIN_IDS", "").replace(" ", "").split(",") if x.lstrip("-").isdigit()} or {6328362853}
 # Railway Variables: PAY_DETAILS = "Karta: 8600 ... (Ism Familiya)\nUSDT TRC20: T..."
 PAY_DETAILS = os.getenv("PAY_DETAILS", "").replace("\\n", "\n").strip()
 
