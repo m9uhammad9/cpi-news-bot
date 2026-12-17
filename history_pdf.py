@@ -1,87 +1,117 @@
 """
-build_history.py - HAQIQIY 1 daqiqalik XAU/USD narx fayli va news vaqtlari ro'yxatidan
-tarixiy natijalarni hisoblaydi. Natija botga /import qilinadigan CSV.
+history_pdf.py - news tarixini PDF qilib beradi (faqat bazadagi HAQIQIY yozuvlardan).
 
-Ishlatish (o'z kompyuteringizda):
-    pip install pandas
-    python build_history.py prices.csv events.csv history_import.csv [--window 30]
-
-prices.csv  - 1 daqiqalik shamlar, vaqt UTC da. Kerakli ustunlar (nomi farqsiz): vaqt, open, high, low, close.
-              Vaqt bitta ustunda (time/datetime/timestamp) yoki date + time ikki ustunda (MT5 eksporti) bo'lishi mumkin.
-              MUHIM: broker/MT5 vaqti odatda UTC emas (UTC+2/+3). Avval UTC ga o'tkazing yoki --offset-hours bering.
-events.csv  - news_code,datetime_utc     masalan:  CPI,2025-12-10 13:30
-              news_code: CPI, NFP, FOMC, PPI, CORE_CPI, GDP
-
-Har bir news uchun hisoblanadi:
-    price  = news'dan oldingi oxirgi 1 daqiqalik sham yopilish narxi (news paytidagi narx)
-    window = news'dan keyingi --window daqiqa (standart 30)
-    yurish = oynada narx narxdan eng ko'p ketgan masofa ($), yo'nalish = qaysi tomonga ko'p ketgan
-    otkat  = shu eng chekka nuqtadan oyna oxiridagi yopilishgacha qaytish ($)
-Ma'lumot yetarli bo'lmagan news'lar o'tkazib yuboriladi (to'qib chiqarilmaydi).
+Ustunlar: sana, narx (news chiqqan paytda), yo'nalish, yurish ($ va pips), otkat ($ va pips), otkat %, manba.
+1 pt = $1 = 10 pips (1 pip = $0.10, XAU/USD).
 """
-import argparse
-import sys
+import io
+import statistics
+from datetime import datetime
 
-import pandas as pd
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.lib.units import mm
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
+PIPS_PER_POINT = 10
 
-def load_prices(path: str, offset_hours: float) -> pd.DataFrame:
-    df = pd.read_csv(path, sep=None, engine="python")
-    df.columns = [str(c).strip().strip("<>").lower() for c in df.columns]
-    if "date" in df.columns and "time" in df.columns:
-        ts = pd.to_datetime(df["date"].astype(str) + " " + df["time"].astype(str))
-    else:
-        tcol = next((c for c in ("datetime", "timestamp", "time", "date", "gmt time", "local time") if c in df.columns), None)
-        if tcol is None:
-            sys.exit("Vaqt ustuni topilmadi (time / datetime / date+time).")
-        col = df[tcol]
-        if pd.api.types.is_numeric_dtype(col):
-            ts = pd.to_datetime(col, unit="ms" if col.iloc[0] > 1e11 else "s")
-        else:
-            ts = pd.to_datetime(col, utc=True).dt.tz_localize(None)
-    for c in ("high", "low", "close"):
-        if c not in df.columns:
-            sys.exit(f"'{c}' ustuni topilmadi.")
-    out = pd.DataFrame({"high": df["high"], "low": df["low"], "close": df["close"]})
-    out.index = ts - pd.Timedelta(hours=offset_hours)
-    return out.sort_index()
+PLAIN_NAMES = {
+    "CPI": "CPI (Inflyatsiya)",
+    "NFP": "NFP (Mehnat bozori)",
+    "FOMC": "FOMC / Stavka",
+    "PPI": "PPI",
+    "CORE_CPI": "Core CPI",
+    "GDP": "GDP (YaIM)",
+}
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("prices")
-    ap.add_argument("events")
-    ap.add_argument("out")
-    ap.add_argument("--window", type=int, default=30)
-    ap.add_argument("--offset-hours", type=float, default=0.0,
-                    help="narx fayli vaqti UTC dan necha soat oldinda (masalan broker UTC+3 bo'lsa 3)")
-    a = ap.parse_args()
-
-    px = load_prices(a.prices, a.offset_hours)
-    ev = pd.read_csv(a.events)
-    ev.columns = [c.strip().lower() for c in ev.columns]
-    rows, skipped = [], 0
-    for _, e in ev.iterrows():
-        t = pd.to_datetime(e["datetime_utc"])
-        before = px.loc[: t - pd.Timedelta(seconds=1)]
-        win = px.loc[t: t + pd.Timedelta(minutes=a.window) - pd.Timedelta(seconds=1)]
-        # news'dan oldingi sham 5 daqiqadan eski bo'lsa yoki oyna yetarli to'lmagan bo'lsa - o'tkazib yuboramiz
-        if before.empty or (t - before.index[-1]) > pd.Timedelta(minutes=5) or len(win) < a.window * 0.6:
-            skipped += 1
-            print(f"  o'tkazildi (ma'lumot yetarli emas): {e['news_code']} {t}")
-            continue
-        ref = float(before["close"].iloc[-1])
-        hi, lo, final = float(win["high"].max()), float(win["low"].min()), float(win["close"].iloc[-1])
-        up, dn = hi - ref, ref - lo
-        if up >= dn:
-            direction, move, otkat = "up", up, max(0.0, hi - final)
-        else:
-            direction, move, otkat = "down", dn, max(0.0, final - lo)
-        rows.append((str(e["news_code"]).upper().strip(), t.strftime("%Y-%m-%d"), round(ref, 2),
-                     direction, round(move, 2), round(otkat, 2)))
-    pd.DataFrame(rows, columns=["news_code", "event_date", "price", "direction", "move_pts", "otkat_pts"]).to_csv(a.out, index=False)
-    print(f"Tayyor: {len(rows)} ta news hisoblandi, {skipped} ta o'tkazib yuborildi -> {a.out}")
+def _source(extra: str) -> str:
+    e = (extra or "").lower()
+    if e.startswith("avto"):
+        return "Avto"
+    if e.startswith("import"):
+        return "Import"
+    return "Webhook"
 
 
-if __name__ == "__main__":
-    main()
+def _footer(canvas, doc):
+    canvas.saveState()
+    canvas.setFont("Helvetica", 7)
+    canvas.setFillColor(colors.grey)
+    canvas.drawString(15 * mm, 8 * mm, "Moliyaviy maslahat emas. Otgan natija kelajakni kafolatlamaydi.")
+    canvas.drawRightString(195 * mm, 8 * mm, f"{doc.page}-bet")
+    canvas.restoreState()
+
+
+def build_history_pdf(news_code: str, period_label: str, rows: list[dict]) -> bytes:
+    rows = sorted(rows, key=lambda r: str(r["event_date"]), reverse=True)
+    name = PLAIN_NAMES.get(news_code, news_code)
+
+    styles = getSampleStyleSheet()
+    title = ParagraphStyle("t", parent=styles["Title"], fontSize=16, spaceAfter=4)
+    sub = ParagraphStyle("s", parent=styles["Normal"], fontSize=9, textColor=colors.grey, spaceAfter=8)
+    body = ParagraphStyle("b", parent=styles["Normal"], fontSize=9, leading=12)
+    small = ParagraphStyle("sm", parent=styles["Normal"], fontSize=7.5, leading=10, textColor=colors.grey)
+
+    n = len(rows)
+    moves = [r["move_pts"] for r in rows]
+    otkats = [r["otkat_pts"] for r in rows]
+    up = sum(1 for r in rows if r["direction"] == "▲")
+    dn = n - up
+    avg_m = sum(moves) / n
+    avg_o = sum(otkats) / n
+    med_m = statistics.median(moves)
+    otkat_pct = (avg_o / avg_m * 100) if avg_m > 0 else 0.0
+    pp = PIPS_PER_POINT
+
+    story = [
+        Paragraph(f"XAU/USD - {name}: tarixiy natijalar", title),
+        Paragraph(f"Davr: {period_label} | Yaratilgan: {datetime.now():%Y-%m-%d %H:%M}", sub),
+        Paragraph(
+            f"<b>Holatlar:</b> {n} ta &nbsp;|&nbsp; <b>Yo'nalish:</b> {up} yuqoriga / {dn} pastga<br/>"
+            f"<b>O'rtacha yurish:</b> {avg_m:.2f}$ ({avg_m * pp:.0f} pips) &nbsp;|&nbsp; "
+            f"<b>Mediana:</b> {med_m:.2f}$ ({med_m * pp:.0f} pips)<br/>"
+            f"<b>Eng katta:</b> {max(moves):.2f}$ ({max(moves) * pp:.0f} pips) &nbsp;|&nbsp; "
+            f"<b>Eng kichik:</b> {min(moves):.2f}$ ({min(moves) * pp:.0f} pips)<br/>"
+            f"<b>O'rtacha otkat:</b> {avg_o:.2f}$ ({avg_o * pp:.0f} pips), yurishning {otkat_pct:.0f}% i",
+            body,
+        ),
+        Spacer(1, 8),
+    ]
+
+    data = [["#", "Sana", "Narx (news paytida)", "Yo'nalish", "Yurish $ / pips", "Otkat $ / pips", "Otkat %", "Manba"]]
+    for i, r in enumerate(rows, 1):
+        m, o = r["move_pts"], r["otkat_pts"]
+        pct = (o / m * 100) if m > 0 else 0
+        data.append([
+            str(i), str(r["event_date"]), f"{r['price']:.2f}",
+            "Yuqoriga" if r["direction"] == "▲" else "Pastga",
+            f"{m:.2f} / {m * pp:.0f}", f"{o:.2f} / {o * pp:.0f}", f"{pct:.0f}%", _source(r.get("extra_info", "")),
+        ])
+    table = Table(data, repeatRows=1, colWidths=[9 * mm, 23 * mm, 33 * mm, 21 * mm, 30 * mm, 30 * mm, 15 * mm, 18 * mm])
+    table.setStyle(TableStyle([
+        ("FONTSIZE", (0, 0), (-1, -1), 8),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1f2937")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f3f4f6")]),
+        ("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#d1d5db")),
+        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+    ]))
+    story += [
+        table,
+        Spacer(1, 8),
+        Paragraph(
+            "Izoh: narx - news chiqqan paytdagi XAU/USD narxi. Yurish - news'dan keyingi oynada narx "
+            "ketgan eng katta masofa. Otkat - shu eng chekka nuqtadan oynaning oxirigacha qaytish. "
+            "1 pt = $1 = 10 pips. Manba: Avto - bot o'zi o'lchagan (news'dan keyin 30 daqiqa), "
+            "Import - admin yuklagan fayl, Webhook - TradingView orqali kelgan.",
+            small,
+        ),
+    ]
+    buf = io.BytesIO()
+    SimpleDocTemplate(buf, pagesize=A4, leftMargin=15 * mm, rightMargin=15 * mm,
+                      topMargin=15 * mm, bottomMargin=15 * mm,
+                      title=f"XAUUSD {name}").build(story, onFirstPage=_footer, onLaterPages=_footer)
+    return buf.getvalue()
