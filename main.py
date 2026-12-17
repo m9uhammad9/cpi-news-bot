@@ -1,12 +1,15 @@
 import asyncio
+import csv
 import html
+import io
+import logging
 import os
 import re
 from datetime import datetime
 
 import aiosqlite
 from aiohttp import web
-from aiogram import Bot, Dispatcher, F
+from aiogram import BaseMiddleware, Bot, Dispatcher, F
 from aiogram.filters import Command, CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import (
@@ -49,8 +52,25 @@ BTN_TARIFF = "💎 Tariflar / Obuna"
 if not BOT_TOKEN or not WEBHOOK_SECRET:
     raise SystemExit("BOT_TOKEN va WEBHOOK_SECRET Railway Variables ichida bo'lishi shart.")
 
+logging.basicConfig(level=logging.INFO)
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
+
+
+class TrackUsers(BaseMiddleware):
+    """Botga yozgan har bir foydalanuvchini avtomatik bazaga yozadi (statistika uchun)."""
+
+    async def __call__(self, handler, event, data):
+        u = data.get("event_from_user")
+        if u and not u.is_bot:
+            try:
+                await sm.register_user(u.id)
+            except Exception:
+                logging.exception("register_user")
+        return await handler(event, data)
+
+
+dp.update.outer_middleware(TrackUsers())
 
 
 # ------------------------------------------------------------------ yordamchilar
@@ -171,17 +191,25 @@ def _ai_client():
 
 
 async def gemini_ask(prompt: str) -> str:
-    """Xom matn qaytaradi (xatoda bo'sh satr). Signal moduli va taxmin shundan foydalanadi."""
+    """Xom matn qaytaradi (xatoda bo'sh satr). Xato sababi gemini_ask.last_error da (/diag ko'rsatadi)."""
     client = _ai_client()
     if not client:
+        gemini_ask.last_error = "GEMINI_API_KEY kiritilmagan"
         return ""
     try:
         resp = await asyncio.to_thread(
             client.models.generate_content, model=GEMINI_MODEL, contents=prompt
         )
-        return (resp.text or "").strip()
-    except Exception:
+        text = (resp.text or "").strip()
+        gemini_ask.last_error = None if text else "bo'sh javob"
+        return text
+    except Exception as e:
+        logging.exception("Gemini xatosi")
+        gemini_ask.last_error = f"{type(e).__name__}: {str(e)[:200]}"
         return ""
+
+
+gemini_ask.last_error = None
 
 
 async def _run_gemini(prompt: str) -> str:
@@ -357,7 +385,9 @@ async def send_history(callback: CallbackQuery):
         period_lbl = "barcha" if years_back is None else f"{years_back} yillik"
         await send_safe_html(
             callback.message,
-            f"<b>{html.escape(code)}</b> ({period_lbl}) bo‘yicha hali yozuv yo‘q.",
+            f"<b>{html.escape(code)}</b> ({period_lbl}) bo‘yicha hali tarix yo‘q.\n\n"
+            "Bot endi har bir muhim news'dan keyin narx harakatini (yurish va otkat) avtomatik yozib boradi, "
+            "tarix vaqt o‘tishi bilan to‘planadi.",
         )
         return
 
@@ -480,6 +510,76 @@ async def qa_handler(message: Message):
         await send_safe_html(message, ans)
 
 
+# ------------------------------------------------------------------ admin: diagnostika va tarix import
+@dp.message(Command("diag"))
+async def cmd_diag(message: Message):
+    if message.from_user.id not in sm.ADMIN_IDS:
+        return
+    async with aiosqlite.connect(DB_NAME) as db:
+        n = (await (await db.execute("SELECT COUNT(*) FROM cpi_events")).fetchone())[0]
+    txt = await sm.diag_lines()
+    txt += (f"\n📜 Tarix yozuvlari: {n} ta\n🤖 Model: {GEMINI_MODEL}\n"
+            f"🗄 Bazalar: {DB_NAME} | {sm.DB} | {billing.DB}\n"
+            "(Railway'da bu yo'llar Volume ichida bo'lmasa, har deployda ma'lumot o'chadi.)")
+    await message.answer(txt)
+
+
+@dp.message(F.document, F.caption.startswith("/import"))
+async def import_csv(message: Message):
+    """Admin: CSV faylni /import izohi bilan yuboring. Ustunlar: news_code,event_date,price,direction,move_pts,otkat_pts"""
+    if message.from_user.id not in sm.ADMIN_IDS:
+        return
+    if (message.document.file_size or 0) > 1_000_000:
+        return await message.answer("Fayl 1 MB dan katta.")
+    buf = io.BytesIO()
+    await bot.download(message.document, destination=buf)
+    text = buf.getvalue().decode("utf-8-sig", errors="replace")
+    added = skipped = 0
+    for i, raw in enumerate(csv.DictReader(io.StringIO(text))):
+        if i >= 5000:
+            break
+        row = {(k or "").strip().lower(): (v or "").strip() for k, v in raw.items()}
+        code = row.get("news_code", "").upper()
+        try:
+            if code not in NEWS_LABELS:
+                raise ValueError
+            date = row["event_date"]
+            year = int(date[:4])
+            price = float(row.get("price") or 0)
+            move = float(row["move_pts"])
+            otkat = float(row.get("otkat_pts") or 0)
+        except Exception:
+            skipped += 1
+            continue
+        async with aiosqlite.connect(DB_NAME) as db:
+            exists = await (await db.execute(
+                "SELECT 1 FROM cpi_events WHERE news_code=? AND event_date=?", (code, date))).fetchone()
+        if exists:
+            skipped += 1
+            continue
+        d = row.get("direction", "").lower()
+        await add_event(
+            news_code=code, event_date=date, year=year, price=price,
+            direction="▲" if d in ("▲", "up", "buy", "+", "1") else "▼",
+            move_pts=move, otkat_pts=otkat, extra_info="import",
+            created_at=datetime.now().strftime("%Y-%m-%d %H:%M"))
+        added += 1
+    await message.answer(f"✅ Import tugadi: {added} ta qo'shildi, {skipped} ta o'tkazib yuborildi.")
+
+
+@dp.message(Command("import"))
+async def import_help(message: Message):
+    if message.from_user.id not in sm.ADMIN_IDS:
+        return
+    await message.answer(
+        "Tarixni CSV orqali yuklash: faylni yuboring va izohiga /import yozing.\n\n"
+        "Ustunlar (birinchi qator sarlavha):\n"
+        "news_code,event_date,price,direction,move_pts,otkat_pts\n"
+        "CPI,2025-12-10,2680.5,up,24.5,9.0\n\n"
+        "news_code: CPI, NFP, FOMC, PPI, CORE_CPI, GDP. direction: up yoki down. "
+        "Faqat haqiqiy o'lchangan ma'lumotni yuklang.")
+
+
 # ------------------------------------------------------------------ webhooklar
 async def health_check(request: web.Request):
     return web.json_response({"ok": True, "status": "running"})
@@ -547,7 +647,7 @@ async def start_web():
 
 async def main():
     await init_db()
-    await sm.setup(bot, dp, gemini_ask)  # signal moduli + billing router + scheduler
+    await sm.setup(bot, dp, gemini_ask, record_history=add_event)  # signal moduli + billing router + scheduler
     await start_web()
     await dp.start_polling(bot)
 
