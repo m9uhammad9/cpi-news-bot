@@ -18,12 +18,13 @@ Ulash (main.py):
 import asyncio
 import datetime as dt
 import logging
+import os
 import aiosqlite
 from aiogram import Router, Bot, Dispatcher
 from aiogram.filters import Command, CommandStart
 from aiogram.types import Message
 
-DB = "signals.db"
+DB = os.getenv("SIGNALS_DB_PATH", "signals.db")
 ADMIN_IDS = {6328362853}
 
 PIP = 0.1                    # XAU/USD: 1 pip = $0.10 (broker bo'yicha farq qiladi, tekshiring)
@@ -74,13 +75,12 @@ async def broadcast(bot: Bot, text: str):
 
 
 # ---------------------------------------------------------------- foydalanuvchilar
-@router.message(CommandStart())
-async def on_start(m: Message):
+async def register_user(user_id: int):
+    """Mavjud /start handleringiz ichida chaqiring: await sm.register_user(m.from_user.id)"""
     async with aiosqlite.connect(DB) as db:
         await db.execute("INSERT OR IGNORE INTO users VALUES(?,?)",
-                         (m.from_user.id, now().isoformat()))
+                         (user_id, now().isoformat()))
         await db.commit()
-    # o'zingizning mavjud /start javobingizni shu yerda davom ettiring
 
 
 @router.message(Command("stats"))
