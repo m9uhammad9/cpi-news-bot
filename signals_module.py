@@ -28,7 +28,7 @@ from aiogram.filters import Command
 from aiogram.types import Message
 
 DB = os.getenv("SIGNALS_DB_PATH", "signals.db")
-ADMIN_IDS = {6328362853}
+ADMIN_IDS = {int(x) for x in os.getenv("ADMIN_IDS", "").replace(" ", "").split(",") if x.lstrip("-").isdigit()} or {6328362853}
 
 PIP = 0.1                    # XAU/USD: 1 pip = $0.10 (broker bo'yicha farq qiladi, tekshiring)
 SL_PIPS = 20                 # news signallari uchun SL (10 / 15 / 20 dan tanlang)
