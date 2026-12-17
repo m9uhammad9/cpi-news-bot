@@ -13,6 +13,7 @@ from aiogram import BaseMiddleware, Bot, Dispatcher, F
 from aiogram.filters import Command, CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import (
+    BufferedInputFile,
     Message,
     CallbackQuery,
     ReplyKeyboardMarkup,
@@ -24,6 +25,7 @@ from dotenv import load_dotenv
 from google import genai
 
 import billing
+import history_pdf
 import signals_module as sm
 
 load_dotenv()
@@ -155,29 +157,30 @@ async def add_event(
         await db.commit()
 
 
-async def get_history(news_code: str, years_back: int | None, current_year: int):
+async def get_history(news_code: str, years_back: int | None, current_year: int, limit: int = 30):
+    """Faqat haqiqiy yozuvlar (test yozuvlar chiqarib tashlanadi)."""
     async with aiosqlite.connect(DB_NAME) as db:
         db.row_factory = aiosqlite.Row
         if years_back is None:
             cursor = await db.execute(
                 """
                 SELECT * FROM cpi_events
-                WHERE news_code = ?
-                ORDER BY id DESC
-                LIMIT 30
+                WHERE news_code = ? AND extra_info != 'Test yozuv'
+                ORDER BY event_date DESC, id DESC
+                LIMIT ?
                 """,
-                (news_code.upper(),),
+                (news_code.upper(), limit),
             )
         else:
             min_year = current_year - years_back + 1
             cursor = await db.execute(
                 """
                 SELECT * FROM cpi_events
-                WHERE news_code = ? AND year >= ?
-                ORDER BY id DESC
-                LIMIT 30
+                WHERE news_code = ? AND year >= ? AND extra_info != 'Test yozuv'
+                ORDER BY event_date DESC, id DESC
+                LIMIT ?
                 """,
-                (news_code.upper(), min_year),
+                (news_code.upper(), min_year, limit),
             )
         rows = await cursor.fetchall()
         return [dict(r) for r in rows]
@@ -378,7 +381,7 @@ async def send_history(callback: CallbackQuery):
     _, code, yrs = callback.data.split(":")
     now_year = datetime.now().year
     years_back = None if yrs == "all" else int(yrs)
-    rows = await get_history(code, years_back=years_back, current_year=now_year)
+    rows = await get_history(code, years_back=years_back, current_year=now_year, limit=1000)
     await callback.answer()
 
     if not rows:
@@ -402,19 +405,44 @@ async def send_history(callback: CallbackQuery):
     header = (
         f"📜 <b>XAU/USD — {html.escape(code)} ({period_txt})</b>\n"
         f"• Holatlar: <b>{len(rows)} ta</b>\n"
-        f"• O‘rtacha yurish: <b>{avg_move:.2f} pt</b> | Eng kuchli: <b>{max_move:.2f} pt</b>\n"
-        f"• O‘rtacha otkat: <b>{avg_otkat:.2f} pt ({otkat_pct:.1f}%)</b>\n"
+        f"• O‘rtacha yurish: <b>{avg_move:.2f} pt ({avg_move * 10:.0f} pips)</b> | "
+        f"Eng kuchli: <b>{max_move:.2f} pt ({max_move * 10:.0f} pips)</b>\n"
+        f"• O‘rtacha otkat: <b>{avg_otkat:.2f} pt ({avg_otkat * 10:.0f} pips, {otkat_pct:.1f}%)</b>\n"
         f"• Yo‘nalish: <b>{up_cnt} ▲ / {dn_cnt} ▼</b>\n\n"
     )
 
     items = []
     for idx, r in enumerate(rows[:15], start=1):
         items.append(
-            f"{idx}. <b>{html.escape(str(r['event_date']))}</b> | Narx: <code>{r['price']:.2f}</code> | "
-            f"Yurish {html.escape(str(r['direction']))}: <b>{r['move_pts']:.2f} pt</b> | Otkat: <b>{r['otkat_pts']:.2f} pt</b>"
+            f"{idx}. <b>{html.escape(str(r['event_date']))}</b> | Narx (news paytida): <code>{r['price']:.2f}</code> | "
+            f"Yurish {html.escape(str(r['direction']))}: <b>{r['move_pts']:.2f} pt ({r['move_pts'] * 10:.0f} pips)</b> | "
+            f"Otkat: <b>{r['otkat_pts']:.2f} pt ({r['otkat_pts'] * 10:.0f} pips)</b>"
         )
 
-    await send_safe_html(callback.message, header + "\n".join(items))
+    pdf_kb = InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="📄 PDF yuklab olish", callback_data=f"pdf:{code}:{yrs}")]]
+    )
+    await send_safe_html(
+        callback.message,
+        header + "\n".join(items) + "\n\n<i>1 pt = $1 = 10 pips. Oxirgi 15 ta ko‘rsatilgan, to‘liq ro‘yxat PDF da.</i>",
+        reply_markup=pdf_kb,
+    )
+
+
+@dp.callback_query(F.data.startswith("pdf:"))
+async def send_pdf(callback: CallbackQuery):
+    _, code, yrs = callback.data.split(":")
+    years_back = None if yrs == "all" else int(yrs)
+    await callback.answer("PDF tayyorlanmoqda...")
+    rows = await get_history(code, years_back=years_back, current_year=datetime.now().year, limit=1000)
+    if not rows:
+        return await send_safe_html(callback.message, "Bu davr uchun hali tarix yo‘q, PDF yaratilmadi.")
+    period = "barcha tarix" if years_back is None else f"{years_back} yillik"
+    pdf = await asyncio.to_thread(history_pdf.build_history_pdf, code, period, rows)
+    await callback.message.answer_document(
+        BufferedInputFile(pdf, filename=f"XAUUSD_{code}_{yrs}.pdf"),
+        caption=f"📄 XAU/USD {NEWS_LABELS.get(code, code)} — {period} ({len(rows)} ta holat)",
+    )
 
 
 # --- 🔮 Yangilik taxmini (BUY / SELL) + eslatma tugmasi
@@ -468,7 +496,7 @@ async def gold_screen(uid: int):
     if sub:
         plan = billing.PLANS.get(sub["plan"], {}).get("name", sub["plan"])
         parts.append(
-            f"\n✅ Obuna: <b>{plan}</b>, {sub['expires_at']:%Y-%m-%d} gacha.\n"
+            f"\n✅ Obuna: <b>{plan}</b>, {billing.expiry_text(sub)}.\n"
             f"Yo'nalish news'dan {sm.BIAS_MIN} daqiqa oldin, kirish/SL/TP esa chiqqandan keyin narx tasdiqlasa shu bot ichiga keladi."
         )
         return "\n".join(parts), rem_kb()
@@ -493,7 +521,7 @@ async def menu_tariff(message: Message, state: FSMContext):
     head = ""
     if sub:
         plan = billing.PLANS.get(sub["plan"], {}).get("name", sub["plan"])
-        head = f"✅ Faol obuna: <b>{plan}</b>, {sub['expires_at']:%Y-%m-%d} gacha.\n\n"
+        head = f"✅ Faol obuna: <b>{plan}</b>, {billing.expiry_text(sub)}.\n\n"
     await send_safe_html(message, head + billing.tariffs_text(), reply_markup=billing.tariffs_kb())
 
 
