@@ -800,13 +800,12 @@ def render_gold_signal(sig: dict) -> str:
         lines.append(f"💡 {html.escape(sig['reason'])}")
     if sig.get("note"):
         lines.append(f"📝 {html.escape(sig['note'])}")
-   if sig["status"] != "OPEN":
+    if sig["status"] != "OPEN":
         pips = f" ({sig['result_pips']:+.0f} pip)" if sig.get("result_pips") is not None else ""
         when = f", {fmt_local_dt(sig['closed_at'])}" if sig.get("closed_at") else ""
         lines += ["", f"Natija: <b>{GOLD_STATUS_LABEL[sig['status']]}</b>{pips}{when}"]
     lines += ["", "⚠️ Bu moliyaviy maslahat emas. Risk o‘zingizda: SL ni doim qo‘ying."]
     return "\n".join(lines)
-
 
 def render_result_update(sig: dict) -> str:
     pips = f" ({sig['result_pips']:+.0f} pip)" if sig.get("result_pips") is not None else ""
