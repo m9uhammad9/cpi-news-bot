@@ -1,6 +1,7 @@
 import asyncio
 import hmac
 import html
+import json
 import logging
 import os
 import re
@@ -93,8 +94,8 @@ NEWS_TYPES = [
 VALID_CODES = {code for code, _ in NEWS_TYPES}
 FORECAST_LABEL = "🔮 Yangilik Taxmini (AI)"
 GOLD_LABEL = "🥇 Gold Signal"
-NEWS_LABEL = "📰 News natijalar"
-OLD_NEWS_LABEL = "📰 Yangiliklar"
+NEWS_LABEL = "🗓 Haftalik newslar"
+OLD_NEWS_LABELS = ("📰 News natijalar", "📰 Yangiliklar")
 HELP_LABEL = "ℹ️ Yordam"
 REPORT_LABEL = "📅 Kunlik hisobot"
 
@@ -282,6 +283,9 @@ async def init_db():
             )
             """
         )
+        cur = await db.execute("PRAGMA table_info(news_schedule)")
+        if "auto" not in {r[1] for r in await cur.fetchall()}:
+            await db.execute("ALTER TABLE news_schedule ADD COLUMN auto INTEGER NOT NULL DEFAULT 0")
         await db.commit()
 
 
@@ -769,33 +773,23 @@ def _time_line() -> str:
 
 
 def render_gold_signal(sig: dict) -> str:
-    e = float(sig["entry"])
-    sgn = 1 if sig["side"] == "BUY" else -1
-    side_word = "BUY" if sig["side"] == "BUY" else "SELL"
+    e = sig["entry"]
+    side = "🟢 BUY" if sig["side"] == "BUY" else "🔴 SELL"
     date_s, time_s = fmt_local_dt(sig["created_at"]).split(" ")
-    zlo = sig.get("zone_lo") if sig.get("zone_lo") is not None else round(e - ZONE_PIPS * PIP_SIZE, 2)
-    zhi = sig.get("zone_hi") if sig.get("zone_hi") is not None else round(e + ZONE_PIPS * PIP_SIZE, 2)
-    tp1 = sig.get("tp1") or round(e + sgn * 50 * PIP_SIZE, 2)
-    tp2 = sig.get("tp2") or round(e + sgn * 100 * PIP_SIZE, 2)
-    tp3 = sig.get("tp3") or round(e + sgn * 150 * PIP_SIZE, 2)
-    full_tp = round(e + sgn * 200 * PIP_SIZE, 2)
-    sl_val = sig.get("sl") or round(e - sgn * 20 * PIP_SIZE, 2)
     lines = [
         f"🕒 <b>{time_s}</b> · {date_s} ({html.escape(BOT_TZ_NAME)})",
-        f"<b>XAUUSD {side_word} ZONE</b> (#{sig['id']})",
-        f"Entry Zone: <code>{zlo:.2f} – {zhi:.2f}</code>",
-        "",
-        f"Tp1 - 50 pips (<code>{tp1:.2f}</code>)",
-        f"Tp2 - 100 pips (<code>{tp2:.2f}</code>)",
-        f"Tp3 - 150 pips (<code>{tp3:.2f}</code>)",
-        f"Full tp - 200 pips (<code>{full_tp:.2f}</code>)",
-        "",
-        f"<b>Stoploss 20 pips!</b> (<code>{sl_val:.2f}</code>)",
-        "<b>Risk 1-3% balansga nisbatan!</b>",
+        f"🥇 <b>XAU/USD signal #{sig['id']}</b>",
     ]
     strat = STRATEGY_LABEL.get(sig.get("strategy") or "MANUAL", "")
     if strat:
         lines.append(f"🧠 {strat}")
+    lines += ["", f"📍 <b>{side}</b> @ <code>{e:.2f}</code>"]
+    if sig.get("zone_lo") is not None and sig.get("zone_hi") is not None:
+        lines.append(f"🎯 Kirish zonasi: <code>{sig['zone_lo']:.2f} – {sig['zone_hi']:.2f}</code>")
+    lines.append(f"🛑 SL: <code>{sig['sl']:.2f}</code> (-{pips_between(sig['sl'], e):.0f} pip)")
+    for n, key in ((1, "tp1"), (2, "tp2"), (3, "tp3")):
+        if sig.get(key):
+            lines.append(f"🎯 TP{n}: <code>{sig[key]:.2f}</code> (+{pips_between(sig[key], e):.0f} pip)")
     if sig.get("reason"):
         lines.append(f"💡 {html.escape(sig['reason'])}")
     if sig.get("note"):
@@ -806,6 +800,7 @@ def render_gold_signal(sig: dict) -> str:
         lines += ["", f"Natija: <b>{GOLD_STATUS_LABEL[sig['status']]}</b>{pips}{when}"]
     lines += ["", "⚠️ Bu moliyaviy maslahat emas. Risk o‘zingizda: SL ni doim qo‘ying."]
     return "\n".join(lines)
+
 
 def render_result_update(sig: dict) -> str:
     pips = f" ({sig['result_pips']:+.0f} pip)" if sig.get("result_pips") is not None else ""
@@ -1656,6 +1651,7 @@ async def feed_watchdog():
 async def news_loop():
     while True:
         try:
+            await get_calendar()
             await news_tick()
             await feed_watchdog()
         except Exception:
@@ -1800,6 +1796,272 @@ async def cmd_status(message: Message):
 
 
 # --------------------------------------------------------------------------
+# Haftalik / kunlik news kalendari
+# --------------------------------------------------------------------------
+# Haftalik / kunlik news kalendari (Forex Factory ochiq haftalik fayli, taxminan soatiga bir yangilanadi)
+CAL_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+CAL_TTL = 3600
+CAL_RETRY = 600
+_cal: dict = {"events": [], "updated": None, "mono": 0.0, "next_try": 0.0}
+_cal_lock = asyncio.Lock()
+IMPACT_ICON = {"high": "🔴", "medium": "🟠", "low": "🟡"}
+WEEKDAYS_UZ = ("Dushanba", "Seshanba", "Chorshanba", "Payshanba", "Juma", "Shanba", "Yakshanba")
+MONTHS_UZ = (
+    "yanvar", "fevral", "mart", "aprel", "may", "iyun",
+    "iyul", "avgust", "sentabr", "oktabr", "noyabr", "dekabr",
+)
+CAL_MENU_TEXT = (
+    "🗓 <b>Haftalik newslar</b>\n\n"
+    "Oltinga eng kuchli ta’sir qiladigan iqtisodiy yangiliklar kalendari.\n"
+    "Qaysi davrni ko‘rmoqchisiz?\n\n"
+    "🔴 juda muhim · 🟠 muhim · 🥇 bot shu yangilik oldidan signal beradi"
+)
+
+
+def fmt_day(d: date) -> str:
+    return f"{WEEKDAYS_UZ[d.weekday()]}, {d.day} {MONTHS_UZ[d.month - 1]}"
+
+
+def _parse_dt(s: str) -> datetime:
+    s = s.strip().replace("Z", "+00:00")
+    try:
+        dt = datetime.fromisoformat(s)
+    except ValueError:
+        dt = datetime.strptime(s, "%Y-%m-%dT%H:%M:%S%z")
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def parse_calendar(raw) -> list[dict]:
+    out: list[dict] = []
+    if not isinstance(raw, list):
+        return out
+    for e in raw:
+        try:
+            out.append(
+                {
+                    "title": str(e["title"]).strip(),
+                    "cur": str(e.get("country", "")).strip().upper(),
+                    "when": _parse_dt(str(e["date"])).astimezone(timezone.utc),
+                    "impact": str(e.get("impact", "")).strip().lower(),
+                    "forecast": str(e.get("forecast") or "").strip(),
+                    "previous": str(e.get("previous") or "").strip(),
+                    "actual": str(e.get("actual") or "").strip(),
+                }
+            )
+        except (KeyError, ValueError, TypeError, AttributeError):
+            continue
+    out.sort(key=lambda x: x["when"])
+    return out
+
+
+def news_code_for(title: str, cur: str) -> str | None:
+    """Botning news signali bor yangiliklar (faqat USD): CPI, Core CPI, NFP, FOMC, PPI, GDP."""
+    if cur != "USD":
+        return None
+    t = title.lower()
+    if "core cpi" in t:
+        return "CORE_CPI"
+    if "cpi" in t:
+        return "CPI"
+    if "non-farm" in t:
+        return "NFP"
+    if "federal funds rate" in t or "fomc statement" in t:
+        return "FOMC"
+    if "ppi" in t and "core" not in t:
+        return "PPI"
+    if "gdp" in t and "q/q" in t and "price" not in t:
+        return "GDP"
+    return None
+
+
+async def fetch_calendar_raw():
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; XAUUSDBot/1.0)"}
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15), headers=headers) as s:
+        async with s.get(CAL_URL) as r:
+            if r.status != 200:
+                raise RuntimeError(f"HTTP {r.status}")
+            return await r.json(content_type=None)
+
+
+async def sync_news_schedule(events: list[dict]) -> int:
+    """Kalendardagi muhim USD yangiliklari uchun news signal vaqtlarini avtomatik rejalashtiradi."""
+    now = utc_now()
+    now_s = now.strftime(TS_FMT)
+    want = {}
+    for e in events:
+        code = news_code_for(e["title"], e["cur"])
+        if code and e["impact"] == "high" and e["when"] > now:
+            want[(code, e["when"].strftime(TS_FMT))] = e
+    added = 0
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute(
+            "SELECT id, code, when_utc, auto, sent FROM news_schedule WHERE when_utc > ?", (now_s,)
+        )
+        rows = await cur.fetchall()
+        have = {(r[1], r[2]) for r in rows}
+        for r in rows:  # vaqti o'zgargan yoki bekor bo'lgan avtomatik yozuvlarni olib tashlaymiz
+            if r[3] == 1 and r[4] == 0 and (r[1], r[2]) not in want:
+                await db.execute("DELETE FROM news_schedule WHERE id = ?", (r[0],))
+        for code, when_s in want:
+            if (code, when_s) not in have:
+                await db.execute(
+                    "INSERT INTO news_schedule (code, when_utc, created_at, auto) VALUES (?, ?, ?, 1)",
+                    (code, when_s, now_s),
+                )
+                added += 1
+        await db.commit()
+    return added
+
+
+async def get_calendar() -> tuple[list[dict], datetime | None]:
+    """Kalendar keshi: soatiga 1 martadan ko'p so'ralmaydi. Xato bo'lsa eski nusxa ishlatiladi."""
+    async with _cal_lock:
+        now = time.monotonic()
+        fresh = _cal["updated"] is not None and now - _cal["mono"] < CAL_TTL
+        if not fresh and now >= _cal["next_try"]:
+            try:
+                raw = await fetch_calendar_raw()
+                events = parse_calendar(raw)
+                if not events:
+                    raise ValueError("kalendar bo'sh")
+                _cal.update(events=events, updated=utc_now(), mono=now)
+                await set_setting("cal_json", json.dumps(raw))
+                await sync_news_schedule(events)
+            except Exception as e:
+                log.warning("Kalendarni yuklab bo'lmadi: %s", e)
+                _cal["next_try"] = now + CAL_RETRY
+        if not _cal["events"]:
+            saved = await get_setting("cal_json")
+            if saved:
+                try:
+                    _cal["events"] = parse_calendar(json.loads(saved))
+                except Exception:
+                    pass
+        return _cal["events"], _cal["updated"]
+
+
+def event_lines(e: dict) -> list[str]:
+    t = e["when"].astimezone(LOCAL_TZ).strftime("%H:%M")
+    star = " 🥇" if news_code_for(e["title"], e["cur"]) else ""
+    lines = [
+        f"{IMPACT_ICON.get(e['impact'], '⚪')} <b>{t}</b> · {html.escape(e['cur'])} · {html.escape(e['title'])}{star}"
+    ]
+    parts = []
+    if e["actual"]:
+        parts.append(f"Natija: <b>{html.escape(e['actual'])}</b>")
+    if e["forecast"]:
+        parts.append(f"Prognoz: {html.escape(e['forecast'])}")
+    if e["previous"]:
+        parts.append(f"Oldingi: {html.escape(e['previous'])}")
+    if parts:
+        lines.append("   ┗ " + " · ".join(parts))
+    return lines
+
+
+def fit_lines(lines: list[str], limit: int) -> str:
+    out, size = [], 0
+    for i, ln in enumerate(lines):
+        if size + len(ln) + 1 > limit:
+            out.append(f"… yana {len(lines) - i} qator. Qolganini kunlik ko‘rinishda ko‘ring.")
+            break
+        out.append(ln)
+        size += len(ln) + 1
+    return "\n".join(out)
+
+
+async def calendar_text(mode: str, offset: int, flt: str) -> str:
+    events, updated = await get_calendar()
+    day = local_now().date() + timedelta(days=offset)
+    title = f"📆 <b>Kunlik newslar — {fmt_day(day)}</b>" if mode == "d" else "🗓 <b>Haftalik newslar</b>"
+    scope = "faqat USD (oltin uchun)" if flt == "usd" else "barcha valyutalar"
+    head = [title, f"<i>{html.escape(BOT_TZ_NAME)} vaqti · {scope} · faqat 🔴 🟠 muhimlari</i>", ""]
+    if not events:
+        return "\n".join(head + ["⚠️ Kalendar hozir yuklanmadi. Birozdan keyin qayta urinib ko‘ring."])
+
+    evs = [e for e in events if e["impact"] in ("high", "medium") and (flt == "all" or e["cur"] == "USD")]
+    if mode == "d":
+        evs = [e for e in evs if e["when"].astimezone(LOCAL_TZ).date() == day]
+    body: list[str] = []
+    if not evs:
+        body.append("Bu davrda muhim yangilik yo‘q.")
+        if flt == "usd":
+            body.append("Boshqa valyutalarni ko‘rish uchun “🌍 Hamma valyutalar” tugmasini bosing.")
+        if mode == "d":
+            days = [e["when"].astimezone(LOCAL_TZ).date() for e in events]
+            if not (min(days) <= day <= max(days)):
+                body.append("Kalendar faqat joriy haftani qamrab oladi.")
+    cur_day = None
+    for e in evs:
+        d = e["when"].astimezone(LOCAL_TZ).date()
+        if mode == "w" and d != cur_day:
+            if cur_day is not None:
+                body.append("")
+            body.append(f"📆 <b>{fmt_day(d)}</b>")
+            cur_day = d
+        body += event_lines(e)
+
+    foot = ["", f"🥇 — bot shu yangilikdan {NEWS_LEAD_MIN} daqiqa oldin news signal beradi"]
+    foot.append(
+        "Manba: Forex Factory"
+        + (f" · yangilangan {updated.astimezone(LOCAL_TZ).strftime('%H:%M')}" if updated else "")
+    )
+    return fit_lines(head + body, 3800 - sum(len(x) + 1 for x in foot)) + "\n" + "\n".join(foot)
+
+
+def cal_menu_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="📆 Kunlik (bugun)", callback_data="cal:d:0:usd"),
+                InlineKeyboardButton(text="🗓 Haftalik", callback_data="cal:w:usd"),
+            ],
+            [InlineKeyboardButton(text="📜 Natijalar tarixi va AI taxmin", callback_data="nw:menu")],
+        ]
+    )
+
+
+def cal_kb(mode: str, offset: int, flt: str) -> InlineKeyboardMarkup:
+    other = "all" if flt == "usd" else "usd"
+    flt_text = "🌍 Hamma valyutalar" if flt == "usd" else "🇺🇸 Faqat USD"
+
+    def b(text: str, data: str) -> InlineKeyboardButton:
+        return InlineKeyboardButton(text=text, callback_data=data)
+
+    if mode == "d":
+        rows = [
+            [b("⬅️ Oldingi kun", f"cal:d:{offset - 1}:{flt}"), b("Keyingi kun ➡️", f"cal:d:{offset + 1}:{flt}")],
+            [b("🗓 Haftalik", f"cal:w:{flt}"), b(flt_text, f"cal:d:{offset}:{other}")],
+        ]
+    else:
+        rows = [[b("📆 Kunlik (bugun)", f"cal:d:0:{flt}"), b(flt_text, f"cal:w:{other}")]]
+    rows.append([b("⬅️ Orqaga", "cal:menu")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+@dp.callback_query(F.data.startswith("cal:"))
+async def cal_cb(callback: CallbackQuery):
+    await callback.answer()
+    if not callback.message:
+        return
+    parts = callback.data.split(":")
+    if parts[1] == "menu":
+        await edit_or_send(callback.message, CAL_MENU_TEXT, cal_menu_kb())
+        return
+    try:
+        if parts[1] == "d":
+            mode, off, flt = "d", int(parts[2]), parts[3]
+        elif parts[1] == "w":
+            mode, off, flt = "w", 0, parts[2]
+        else:
+            return
+    except (IndexError, ValueError):
+        return
+    if flt not in ("usd", "all") or not -7 <= off <= 7:
+        return
+    await edit_or_send(callback.message, await calendar_text(mode, off, flt), cal_kb(mode, off, flt))
+
+
+# --------------------------------------------------------------------------
 # Savol-javob (AI)
 # --------------------------------------------------------------------------
 def cooldown_left(user_id: int, seconds: int = 10) -> int:
@@ -1832,113 +2094,10 @@ async def ask_question(question: str, rows: list[dict]) -> str:
 # --------------------------------------------------------------------------
 # Telegram: menyu va handlerlar
 # --------------------------------------------------------------------------
-# --------------------------------------------------------------------------
-# Forex Factory kalendari (USD, EUR, GBP, JPY; faqat Medium va High)
-# --------------------------------------------------------------------------
-FF_WEEK_JSON_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
-FOREX_CURRENCIES = {"USD", "EUR", "GBP", "JPY"}
-ALLOWED_IMPACTS = {"medium", "high"}
-WEEKLY_NEWS_LABEL = "📊 Haftalik News"
-_ff_cache = {"fetched_at": 0.0, "rows": []}
-
-
-def _parse_ff_dt(raw: str):
-    if not raw:
-        now = local_now()
-        return now.strftime("%Y-%m-%d"), now.strftime("%H:%M")
-    try:
-        dt = datetime.fromisoformat(raw.replace("Z", "+00:00")).astimezone(LOCAL_TZ)
-        return dt.strftime("%Y-%m-%d"), dt.strftime("%H:%M")
-    except Exception:
-        return raw[:10], "00:00"
-
-
-async def fetch_forex_events(force: bool = False):
-    now_m = time.monotonic()
-    if not force and _ff_cache["rows"] and (now_m - _ff_cache["fetched_at"]) < 1800:
-        return _ff_cache["rows"]
-    try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as sess:
-            async with sess.get(FF_WEEK_JSON_URL) as resp:
-                if resp.status != 200:
-                    return _ff_cache["rows"]
-                data = await resp.json(content_type=None)
-    except Exception:
-        log.exception("Forex Factory yuklashda xato")
-        return _ff_cache["rows"]
-    if not isinstance(data, list):
-        return _ff_cache["rows"]
-    rows = []
-    for item in data:
-        curr = str(item.get("country", "")).upper().strip()
-        imp = str(item.get("impact", "")).lower().strip()
-        title = str(item.get("title", "")).strip()
-        if curr not in FOREX_CURRENCIES or imp not in ALLOWED_IMPACTS or not title:
-            continue
-        ev_date, ev_time = _parse_ff_dt(str(item.get("date", "")))
-        rows.append({
-            "date": ev_date,
-            "time": ev_time,
-            "currency": curr,
-            "impact": imp,
-            "title": title,
-            "actual": str(item.get("actual") or "").strip(),
-            "forecast": str(item.get("forecast") or "").strip(),
-            "previous": str(item.get("previous") or "").strip(),
-        })
-    _ff_cache["fetched_at"] = now_m
-    _ff_cache["rows"] = rows
-    return rows
-
-
-def format_forex_list(rows, title: str) -> str:
-    if not rows:
-        return f"⚠️ <b>{html.escape(title)}</b> — USD, EUR, GBP, JPY bo‘yicha o‘rta/yuqori yangilik topilmadi."
-    high_cnt = sum(1 for r in rows if r["impact"] == "high")
-    med_cnt = sum(1 for r in rows if r["impact"] == "medium")
-    lines = [
-        f"🚨 <b>{html.escape(title)}</b> (USD, EUR, GBP, JPY)",
-        f"Jami: <b>{len(rows)} ta</b> (🔴 High: {high_cnt} · 🟠 Medium: {med_cnt})",
-        "",
-    ]
-    for r in rows[:35]:
-        badge = "🔴" if r["impact"] == "high" else "🟠"
-        meta = []
-        if r["forecast"]:
-            meta.append(f"F:{r['forecast']}")
-        if r["previous"]:
-            meta.append(f"P:{r['previous']}")
-        if r["actual"]:
-            meta.append(f"A:{r['actual']}")
-        extra = f" ({', '.join(meta)})" if meta else ""
-        lines.append(
-            f"{badge} <code>{r['date'][5:]} {r['time']}</code> <b>{r['currency']}</b> — "
-            f"{html.escape(r['title'])}{html.escape(extra)}"
-        )
-    if len(rows) > 35:
-        lines.append(f"… va yana {len(rows) - 35} ta")
-    return "\n".join(lines)
-
-
-fx_period_kb = InlineKeyboardMarkup(
-    inline_keyboard=[
-        [
-            InlineKeyboardButton(text="📆 Kunlik News", callback_data="fx:daily"),
-            InlineKeyboardButton(text="🗓 Haftalik News", callback_data="fx:weekly"),
-        ],
-        [
-            InlineKeyboardButton(text="🥇 USD (Bugun)", callback_data="fx:daily_usd"),
-            InlineKeyboardButton(text="🔄 Yangilash", callback_data="fx:refresh"),
-        ],
-    ]
-)
-
-
 main_menu = ReplyKeyboardMarkup(
     keyboard=[
-        [KeyboardButton(text=WEEKLY_NEWS_LABEL), KeyboardButton(text=GOLD_LABEL)],
-        [KeyboardButton(text=REPORT_LABEL), KeyboardButton(text=NEWS_LABEL)],
-        [KeyboardButton(text=HELP_LABEL)],
+        [KeyboardButton(text=GOLD_LABEL), KeyboardButton(text=REPORT_LABEL)],
+        [KeyboardButton(text=NEWS_LABEL), KeyboardButton(text=HELP_LABEL)],
     ],
     resize_keyboard=True,
     input_field_placeholder="Bo‘limni tanlang yoki savol yozing",
@@ -1952,14 +2111,14 @@ NEWS_HELP = {
     "CORE_CPI": "Oziq-ovqat va yoqilg‘isiz inflyatsiya (asosiy ko‘rsatkich).",
     "GDP": "AQSh iqtisodiyoti o‘sishi (YaIM).",
 }
-NEWS_LIST_TEXT = "📰 <b>News natijalar</b>\n\nQaysi yangilik haqida bilmoqchisiz? Tanlang 👇"
+NEWS_LIST_TEXT = "📜 <b>Natijalar tarixi</b>\n\nQaysi yangilikdan keyin oltin qanday yurganini ko‘rmoqchisiz? Tanlang 👇"
 
 START_TEXT = (
     "Assalomu alaykum! 👋\n"
     "Bu bot oltin (XAU/USD) bo‘yicha signal va muhim yangiliklar tahlilini beradi.\n\n"
     "🥇 <b>Gold Signal</b> — oxirgi signal\n"
     "📅 <b>Kunlik hisobot</b> — kun natijalari\n"
-    "📰 <b>News natijalar</b> — CPI, NFP va boshqalar tarixi hamda AI taxmini\n"
+    "🗓 <b>Haftalik newslar</b> — shu haftadagi muhim yangiliklar (kunlik va haftalik), natijalar tarixi va AI taxmini\n"
     "ℹ️ <b>Yordam</b> — bot haqida qisqacha\n\n"
     "Yangi signal chiqsa, sizga avtomatik yuboriladi. To‘xtatish: /stop"
 )
@@ -1970,7 +2129,8 @@ HELP_TEXT = (
     "Kirishdan 1–2 daqiqa oldin ogohlantirish yuboriladi.\n"
     "🛡 Narx foydadan qaytsa, “bez ubitka qiling” xabari keladi.\n\n"
     "📅 <b>Kunlik hisobot</b> — kun davomida nechta TP, SL, bez ubitka bo‘lgani va pip natijasi.\n\n"
-    "📰 <b>News natijalar</b> — CPI, NFP, FOMC kabi yangiliklardan keyin oltin qanday yurgani va AI taxmini. "
+    "🗓 <b>Haftalik newslar</b> — bugungi va shu haftadagi muhim iqtisodiy yangiliklar kalendari (🔴 juda muhim, 🟠 muhim), "
+    "shuningdek yangilikdan keyin oltin qanday yurgani va AI taxmini. "
     "Yangilikdan bir necha daqiqa oldin news signal yuboriladi.\n\n"
     "To‘xtatish: /stop, qayta yoqish: /start.\n"
     "Savolingiz bo‘lsa, shunchaki yozing, AI javob beradi.\n\n"
@@ -1984,7 +2144,9 @@ def news_label(code: str) -> str:
 
 def news_list_kb() -> InlineKeyboardMarkup:
     btns = [InlineKeyboardButton(text=label, callback_data=f"nw:{code}") for code, label in NEWS_TYPES]
-    return InlineKeyboardMarkup(inline_keyboard=[btns[i : i + 2] for i in range(0, len(btns), 2)])
+    rows = [btns[i : i + 2] for i in range(0, len(btns), 2)]
+    rows.append([InlineKeyboardButton(text="⬅️ Orqaga", callback_data="cal:menu")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def news_card_text(code: str) -> str:
@@ -2065,42 +2227,6 @@ async def setup_commands():
 
 def is_admin(message: Message) -> bool:
     return bool(message.from_user) and message.from_user.id in ADMIN_IDS
-
-
-@dp.message(F.text == WEEKLY_NEWS_LABEL)
-async def weekly_news_choice(message: Message):
-    await send_safe_html(
-        message,
-        "<b>Kunlik News</b> yoki <b>Haftalik News</b> ni tanlang (faqat <b>USD, EUR, GBP, JPY</b> — 🟠 Medium & 🔴 High):",
-        reply_markup=fx_period_kb,
-    )
-
-
-@dp.callback_query(F.data.startswith("fx:"))
-async def fx_period_cb(callback: CallbackQuery):
-    await callback.answer()
-    if not callback.message:
-        return
-    mode = callback.data.split(":", 1)[1]
-    all_rows = await fetch_forex_events(force=(mode == "refresh"))
-    if mode == "refresh":
-        await send_safe_html(
-            callback.message,
-            f"✅ Yangilandi: <b>{len(all_rows)} ta</b> (USD, EUR, GBP, JPY — Medium/High).",
-            reply_markup=fx_period_kb,
-        )
-        return
-    today = local_now().date()
-    today_s = today.strftime("%Y-%m-%d")
-    wk_start = (today - timedelta(days=today.weekday())).strftime("%Y-%m-%d")
-    wk_end = (today + timedelta(days=6 - today.weekday())).strftime("%Y-%m-%d")
-    if mode == "daily":
-        rows, title = [r for r in all_rows if r["date"] == today_s], f"Kunlik News ({today:%d.%m.%Y})"
-    elif mode == "daily_usd":
-        rows, title = [r for r in all_rows if r["date"] == today_s and r["currency"] == "USD"], f"USD News ({today:%d.%m.%Y})"
-    else:
-        rows, title = [r for r in all_rows if wk_start <= r["date"] <= wk_end], f"Haftalik News ({wk_start[5:]}..{wk_end[5:]})"
-    await send_safe_html(callback.message, format_forex_list(rows, title), reply_markup=fx_period_kb)
 
 
 @dp.message(CommandStart())
@@ -2231,11 +2357,37 @@ async def send_history(callback: CallbackQuery):
     await send_safe_html(callback.message, header + "\n".join(items), reply_markup=news_back_kb(code))
 
 
-@dp.message(F.text.in_([NEWS_LABEL, OLD_NEWS_LABEL]))
+@dp.message(F.text.in_([NEWS_LABEL, *OLD_NEWS_LABELS]))
 async def news_menu(message: Message):
-    if message.text == OLD_NEWS_LABEL:
+    if message.text in OLD_NEWS_LABELS:
         await message.answer("Menyu yangilandi 👇", reply_markup=main_menu)
-    await send_safe_html(message, NEWS_LIST_TEXT, reply_markup=news_list_kb())
+    await send_safe_html(message, CAL_MENU_TEXT, reply_markup=cal_menu_kb())
+
+
+LEGACY_LABELS = {
+    "📰 Yangiliklar tarixi": "cal",
+    "🔮 Yangilik taxmini": "list",
+    "🥇 Gold signal": "gold",
+    "💎 Tariflar / Obuna": "plans",
+}
+
+
+@dp.message(F.text.in_(list(LEGACY_LABELS)))
+async def legacy_other_menu(message: Message):
+    """Boshqa (eski) menyudagi tugmalar bosilsa, yangi menyuni ko'rsatib, mos bo'limga yo'naltiradi."""
+    await message.answer("Menyu yangilandi 👇", reply_markup=main_menu)
+    kind = LEGACY_LABELS[message.text]
+    if kind == "cal":
+        await send_safe_html(message, CAL_MENU_TEXT, reply_markup=cal_menu_kb())
+    elif kind == "list":
+        await send_safe_html(message, NEWS_LIST_TEXT, reply_markup=news_list_kb())
+    elif kind == "gold":
+        await gold_latest(message)
+    else:
+        await send_safe_html(
+            message,
+            "💎 Hozircha botdagi hamma imkoniyatlar bepul. Signallarni to‘xtatish: /stop, qayta yoqish: /start.",
+        )
 
 
 @dp.message(F.text == FORECAST_LABEL)
