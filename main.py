@@ -79,7 +79,7 @@ TRADE_END_UTC = int(os.getenv("TRADE_END_UTC", "20")) % 24
 NEWS_LEAD_MIN = int(os.getenv("NEWS_LEAD_MIN", "5"))                # news signal necha daqiqa oldin
 BE_ARM_PIPS = float(os.getenv("BE_ARM_PIPS", "40"))                 # shuncha pip foyda bo'lsa, "bez ubitka" kuzatuvi yoqiladi
 BE_PULLBACK_PIPS = float(os.getenv("BE_PULLBACK_PIPS", "15"))       # va narx shuncha pip qaytsa, ogohlantiriladi
-PRE_ALERT_PIPS = float(os.getenv("PRE_ALERT_PIPS", "4"))            # likvidlik zonasiga shuncha pip qolsa, "tayyor turing"
+PRE_ALERT_PIPS = float(os.getenv("PRE_ALERT_PIPS", "8"))            # likvidlik zonasiga shuncha pip qolsa, "tayyor turing"
 SL_STEPS = (10, 15, 20)       # SL variantlari (pip)
 TP_PIPS = (100, 150, 200)     # TP1 / TP2 / TP3 (pip)
 ZONE_PIPS = 3                 # kirish zonasi kengligi (pip)
@@ -99,6 +99,15 @@ FORECAST_LABEL = "🔮 Yangilik Taxmini (AI)"
 GOLD_LABEL = "🥇 Gold Signal"
 NEWS_LABEL = "🗓 Haftalik newslar"
 OLD_NEWS_LABELS = ("📰 News natijalar", "📰 Yangiliklar")
+SUB_LABEL = "💎 Obuna"
+# Tariflar: nomi, kunlar, standart narx, kuniga nechta signalgacha oladi
+PLANS = {
+    1: ("Start", 30, "$14", 5),
+    2: ("Pro", 90, "$34", 7),
+    3: ("VIP", 180, "$79", 10),
+}
+PLAN_ICON = {1: "🔹", 2: "🔸", 3: "👑"}
+PAID_KINDS = {"gold", "result", "be", "prealert", "news"}  # obunachilarga (to'lov yoqilganda) boradigan xabarlar
 HELP_LABEL = "ℹ️ Yordam"
 REPORT_LABEL = "📅 Kunlik hisobot"
 
@@ -268,6 +277,7 @@ async def init_db():
             ("live", "INTEGER NOT NULL DEFAULT 0"),
             ("be_sent", "INTEGER NOT NULL DEFAULT 0"),
             ("paper", "INTEGER NOT NULL DEFAULT 0"),
+            ("seq", "INTEGER NOT NULL DEFAULT 0"),
         ):
             if name not in gcols:
                 await db.execute(f"ALTER TABLE gold_signals ADD COLUMN {name} {ddl}")
@@ -291,6 +301,28 @@ async def init_db():
         for name in ("auto", "recorded"):
             if name not in ncols:
                 await db.execute(f"ALTER TABLE news_schedule ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0")
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS subscriptions (
+                user_id INTEGER PRIMARY KEY,
+                plan INTEGER NOT NULL,
+                expires_at TEXT NOT NULL,
+                remind INTEGER NOT NULL DEFAULT 0
+            )
+            """
+        )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS payments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                plan INTEGER NOT NULL,
+                status TEXT NOT NULL,
+                file_id TEXT,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
         await db.commit()
 
 
@@ -555,9 +587,9 @@ async def get_signal(code: str) -> dict:
         return {"news_code": code, "event_stamp": stamp, "bias": sig["bias"], "text": text}
 
 
-async def broadcast(text: str, kind: str = "other") -> tuple[int, int]:
+async def broadcast(text: str, kind: str = "other", seq: int = 0) -> tuple[int, int]:
     sent = failed = admin_ok = 0
-    for uid in await get_subscribers():
+    for uid in await get_recipients(kind, seq):
         ok = False
         try:
             await bot.send_message(uid, text, parse_mode="HTML")
@@ -686,6 +718,7 @@ async def create_gold_signal(
     reason: str = "",
     live: int = 0,
     paper: int = 0,
+    seq: int = 0,
 ) -> tuple[dict, bool]:
     """Signalni saqlaydi. 2 daqiqa ichida aynan bir xil signal kelsa (qayta yuborilgan alert), yangisini yaratmaydi."""
     now = utc_now()
@@ -707,10 +740,10 @@ async def create_gold_signal(
         cur = await db.execute(
             """
             INSERT INTO gold_signals
-                (side, entry, sl, tp1, tp2, tp3, zone_lo, zone_hi, strategy, reason, live, paper, note, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (side, entry, sl, tp1, tp2, tp3, zone_lo, zone_hi, strategy, reason, live, paper, seq, note, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (side, entry, sl, tp1, tp2, tp3, zone_lo, zone_hi, strategy, reason, live, paper, note, ts),
+            (side, entry, sl, tp1, tp2, tp3, zone_lo, zone_hi, strategy, reason, live, paper, seq, note, ts),
         )
         await db.commit()
         cur = await db.execute("SELECT * FROM gold_signals WHERE id = ?", (cur.lastrowid,))
@@ -812,8 +845,10 @@ def render_result_update(sig: dict) -> str:
     hint = ""
     if sig.get("live") and sig["status"] in ("TP1", "TP2"):
         hint = "\n🛡 SL ni kirish narxiga (bez ubitka) o‘tkazing."
+    cheer = f"✅ <b>{sig['status']} olindi! Tabriklaymiz!</b> 🎉\n" if sig["status"] in WIN_STATUSES else ""
     return (
         f"{_time_line()}\n"
+        f"{cheer}"
         f"📣 <b>Signal #{sig['id']} natijasi:</b> {GOLD_STATUS_LABEL[sig['status']]}{pips}{hint}\n"
         f"{sig['side']} {sig['entry']:.2f} | berilgan: {fmt_local_dt(sig['created_at'])}"
     )
@@ -829,12 +864,22 @@ def render_be_advice(sig: dict, price: float) -> str:
 
 
 def render_prealert(pre: dict) -> str:
+    side, price = pre["side"], pre["price"]
+    sgn = 1 if side == "BUY" else -1
+    sl_p = SL_STEPS[1]
+    sl = price - sgn * sl_p * PIP_SIZE
+    tps = [price + sgn * q * PIP_SIZE for q in TP_PIPS]
+    z = ZONE_PIPS * PIP_SIZE
+    zl, zh = (price - z, price) if side == "BUY" else (price, price + z)
     return (
         f"{_time_line()}\n"
-        f"⚠️ <b>Tayyor turing!</b> 1–2 daqiqa ichida <b>{pre['side']}</b> signal chiqishi mumkin.\n"
-        f"Sabab: narx likvidlik zonasi <code>{pre['level']:.2f}</code> yaqiniga keldi "
-        f"(hozir <code>{pre['price']:.2f}</code>).\n"
-        "Bu faqat ogohlantirish, hali kirish signali emas. Signalni kuting."
+        f"⚠️ <b>Tayyor turing!</b> Yaqin daqiqalarda <b>{side}</b> signal chiqishi mumkin.\n"
+        f"Sabab: narx likvidlik zonasi <code>{pre['level']:.2f}</code> yaqiniga keldi (bank manipulyatsiyasi ehtimoli).\n\n"
+        f"💵 Narx: <code>{price:.2f}</code>\n"
+        f"🎯 Taxminiy kirish zonasi: <code>{zl:.2f} – {zh:.2f}</code>\n"
+        f"🛑 SL: <code>{sl:.2f}</code> (-{sl_p} pip)\n"
+        f"✅ TP1: <code>{tps[0]:.2f}</code> · TP2: <code>{tps[1]:.2f}</code> · TP3: <code>{tps[2]:.2f}</code>\n\n"
+        "Bu faqat ogohlantirish, hali kirish signali emas: darajalar taxminiy. Aniq signalni kuting."
     )
 
 
@@ -1218,13 +1263,13 @@ async def send_event(sig: dict, text: str, kind: str):
     if sig.get("paper"):
         await notify_admins("🧪 <b>SINOV REJIMI</b> (obunachilarga yuborilmadi)\n" + text)
         return 0, 0
-    return await broadcast(text, kind)
+    return await broadcast(text, kind, int(sig.get("seq") or 0))
 
 
-async def dispatch(text: str, kind: str):
+async def dispatch(text: str, kind: str, seq: int = 0):
     """Joriy rejimga qarab: jonli rejimda hammaga, sinov rejimida faqat adminlarga."""
     if await signal_mode() == "live":
-        return await broadcast(text, kind)
+        return await broadcast(text, kind, seq)
     await notify_admins("🧪 <b>SINOV REJIMI</b> (obunachilarga yuborilmadi)\n" + text)
     return 0, 0
 
@@ -1459,10 +1504,13 @@ async def publish_auto_signal(det: dict) -> dict | None:
     z = ZONE_PIPS * PIP_SIZE
     zone_lo, zone_hi = (round(entry - z, 2), entry) if side == "BUY" else (entry, round(entry + z, 2))
     paper = 1 if await signal_mode() == "paper" else 0
+    seq = 0  # news signal hamma tarifga; boshqalar kunlik tartib raqami bilan (Start 5, Pro 7, VIP 10 tagacha)
+    if det["strategy"] != "NEWS":
+        seq = len([s for s in await count_today_auto() if s.get("strategy") != "NEWS"]) + 1
     sig, created = await create_gold_signal(
         side, entry, sl, tp1, tp2, "",
         tp3=tp3, zone_lo=zone_lo, zone_hi=zone_hi,
-        strategy=det["strategy"], reason=det["reason"], live=1, paper=paper,
+        strategy=det["strategy"], reason=det["reason"], live=1, paper=paper, seq=seq,
     )
     if created:
         await send_event(sig, render_gold_signal(sig), "gold")
@@ -1581,7 +1629,7 @@ async def engine_step():
         key = f"{pre['side']}:{pre['level']:.1f}"
         if time.monotonic() - _last_prealert.get(key, -1e9) >= 900:
             _last_prealert[key] = time.monotonic()
-            await dispatch(render_prealert(pre), "prealert")
+            await dispatch(render_prealert(pre), "prealert", len([s for s in todays if s.get("strategy") != "NEWS"]) + 1)
 
 
 async def process_bar(bar: dict, engine: bool = True):
@@ -1659,6 +1707,7 @@ async def news_loop():
             await get_calendar()
             await news_tick()
             await record_reactions()
+            await subs_tick()
             await feed_watchdog()
         except Exception:
             log.exception("News/watchdog xatosi")
@@ -2247,11 +2296,19 @@ async def history_rows_since(code: str, days: int) -> list[dict]:
         return [dict(r) for r in await cur.fetchall()]
 
 
+def row_levels(r: dict) -> tuple[float, float]:
+    """Yozuvdan: narx qayergacha chiqdi (cho'qqi) va otkatdan keyin qayerga qaytdi."""
+    sgn = 1 if r["direction"] == "▲" else -1
+    peak = r["price"] + sgn * r["move_pts"] * PIP_SIZE
+    back = peak - sgn * r["otkat_pts"] * PIP_SIZE
+    return peak, back
+
+
 def _history_pages(groups: list[tuple[str, str, list[dict]]], period: str, generated: str) -> list:
     W = 827
     sub = f"Davr: oxirgi {period} · tayyorlandi: {generated} ({BOT_TZ_NAME})"
     footer = [
-        f"Real yozuvlar asosida. 1 pip = {PIP_SIZE:g} narx. Yurish — yangilikdan keyingi eng katta og‘ish, otkat — shu cho‘qqidan qaytish.",
+        f"Real yozuvlar asosida. 1 pip = {PIP_SIZE:g} narx. Chiqdi — narx yetgan eng uzoq nuqta, Qaytdi — shu nuqtadan keyingi otkat narxi.",
         "Avtomatik yozuvlarda hisob yangilikdan keyingi %d daqiqa bo‘yicha. Bu moliyaviy maslahat emas." % REACTION_MIN,
     ]
     title = "XAU/USD — yangiliklardan keyin narx harakati"
@@ -2273,16 +2330,18 @@ def _history_pages(groups: list[tuple[str, str, list[dict]]], period: str, gener
     pages = [_table_figure(title, sub, sum_cols, sum_rows, footer, width=W, row_h=30, min_height=1169)]
 
     det_cols = [
-        ("Sana", 28, "left", 12), ("Yangilik", 130, "left", 26), ("Narx (oldin)", 395, "right", 10),
-        ("Yo‘nalish", 480, "center", 4), ("Yurish (pip)", 610, "right", 10), ("Otkat (pip)", 710, "right", 10),
-        ("Otkat %", 800, "right", 8),
+        ("Sana", 24, "left", 11), ("Yangilik", 100, "left", 10), ("Narx (oldin)", 280, "right", 9),
+        ("Yo‘nalish", 330, "center", 4), ("Chiqdi", 410, "right", 9), ("Yurish (pip)", 515, "right", 8),
+        ("Qaytdi", 610, "right", 9), ("Otkat (pip)", 700, "right", 8), ("Otkat %", 795, "right", 6),
     ]
     flat: list[dict] = []
     for code, label, rows in groups:
         flat.append({"kind": "section", "text": f"{label} — {len(rows)} ta yozuv"})
         for r in rows:
-            flat.append({"kind": "row", "cells": [r["event_date"], label, f"{r['price']:.2f}", r["direction"],
-                                                 f"{r['move_pts']:.0f}", f"{r['otkat_pts']:.0f}", pct(r)]})
+            peak, back = row_levels(r)
+            flat.append({"kind": "row", "cells": [r["event_date"], code, f"{r['price']:.2f}", r["direction"],
+                                                 f"{peak:.2f}", f"{r['move_pts']:.0f}", f"{back:.2f}",
+                                                 f"{r['otkat_pts']:.0f}", pct(r)]})
     cap = 31
     chunks, cur = [], []
     for item in flat:
@@ -2434,6 +2493,371 @@ async def engine_diagnosis() -> str:
 
 
 # --------------------------------------------------------------------------
+# Obuna (Start / Pro / VIP)
+# --------------------------------------------------------------------------
+# Obuna: 3 ta tarif (Start / Pro / VIP), to'lov chekini admin tasdiqlaydi
+_last_subs_tick = -1e9
+
+
+async def paywall_on() -> bool:
+    return (await get_setting("paywall")) == "on"
+
+
+async def plan_price(n: int) -> str:
+    return (await get_setting(f"price_{n}")) or PLANS[n][2]
+
+
+async def active_sub_plans() -> dict[int, int]:
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute("SELECT user_id, plan FROM subscriptions WHERE expires_at > ?", (utc_now().strftime(TS_FMT),))
+        return {int(r[0]): int(r[1]) for r in await cur.fetchall()}
+
+
+async def get_sub(uid: int) -> dict | None:
+    async with aiosqlite.connect(DB_NAME) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT * FROM subscriptions WHERE user_id = ?", (uid,))
+        row = await cur.fetchone()
+        return dict(row) if row else None
+
+
+async def is_subscribed(uid: int) -> bool:
+    return uid in await active_sub_plans()
+
+
+async def can_see_signals(uid: int) -> bool:
+    return (not await paywall_on()) or uid in ADMIN_IDS or await is_subscribed(uid)
+
+
+async def get_recipients(kind: str, seq: int = 0) -> list[int]:
+    """To'lov yoqilgan bo'lsa, signal xabarlari faqat faol obunachilarga va ularning tarif limitiga qarab boradi."""
+    subs = await get_subscribers()
+    if kind not in PAID_KINDS or not await paywall_on():
+        return subs
+    plans = await active_sub_plans()
+    out = []
+    for uid in subs:
+        plan = plans.get(uid)
+        if uid in ADMIN_IDS or (plan in PLANS and (seq <= 0 or seq <= PLANS[plan][3])):
+            out.append(uid)
+    return out
+
+
+async def activate_sub(uid: int, plan: int) -> datetime:
+    now = utc_now()
+    base = now
+    existing = await get_sub(uid)
+    if existing and _parse_ts(existing["expires_at"]) > now:
+        base = _parse_ts(existing["expires_at"])  # muddat ustiga qo'shiladi
+    new_exp = base + timedelta(days=PLANS[plan][1])
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute(
+            """
+            INSERT INTO subscriptions (user_id, plan, expires_at, remind) VALUES (?, ?, ?, 0)
+            ON CONFLICT(user_id) DO UPDATE SET plan = excluded.plan, expires_at = excluded.expires_at, remind = 0
+            """,
+            (uid, plan, new_exp.strftime(TS_FMT)),
+        )
+        await db.commit()
+    return new_exp
+
+
+def _fmt_exp(ts: str) -> str:
+    return _parse_ts(ts).astimezone(LOCAL_TZ).strftime("%d.%m.%Y %H:%M")
+
+
+async def sub_status_line(uid: int) -> str:
+    sub = await get_sub(uid)
+    if sub and _parse_ts(sub["expires_at"]) > utc_now():
+        return f"✅ Obunangiz faol: <b>{PLANS[sub['plan']][0]}</b>, {_fmt_exp(sub['expires_at'])} gacha."
+    if sub:
+        return f"⌛ Obuna muddati tugagan ({_fmt_exp(sub['expires_at'])})."
+    return "Hozircha obunangiz yo‘q."
+
+
+async def plans_text(uid: int) -> str:
+    lines = [
+        "💎 <b>Signal obunasi</b>",
+        "",
+        "Obunachilar shu bot ichida avtomatik signallarni (kirish zonasi, SL, TP), kirishdan oldingi ogohlantirishni, "
+        "news signalni va natija xabarlarini (TP olindi, bez ubitka, SL) oladi.",
+        "",
+    ]
+    for n, (name, days, _price, cap) in PLANS.items():
+        lines.append(f"{PLAN_ICON[n]} <b>{name}</b> — {days // 30} oy — {html.escape(await plan_price(n))} · kuniga {cap} tagacha signal")
+    lines += ["", "📰 News signallar hamma tarifda bor.", "", await sub_status_line(uid)]
+    if not await paywall_on():
+        lines.append("ℹ️ Hozircha signallar hamma uchun ochiq.")
+    return "\n".join(lines)
+
+
+def plans_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=f"{PLAN_ICON[n]} {PLANS[n][0]}", callback_data=f"sub:buy:{n}") for n in PLANS],
+        ]
+    )
+
+
+def pay_kb(pid: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="✅ Tasdiqlash", callback_data=f"pay:ok:{pid}"),
+                InlineKeyboardButton(text="❌ Rad etish", callback_data=f"pay:no:{pid}"),
+            ]
+        ]
+    )
+
+
+@dp.message(F.text == SUB_LABEL)
+async def sub_menu(message: Message):
+    await send_safe_html(message, await plans_text(message.from_user.id), reply_markup=plans_kb())
+
+
+@dp.message(Command("mysub"))
+async def cmd_mysub(message: Message):
+    await send_safe_html(message, await sub_status_line(message.from_user.id), reply_markup=plans_kb())
+
+
+@dp.callback_query(F.data.startswith("sub:buy:"))
+async def sub_buy(callback: CallbackQuery):
+    await callback.answer()
+    if not callback.message:
+        return
+    try:
+        n = int(callback.data.split(":")[2])
+    except (IndexError, ValueError):
+        return
+    if n not in PLANS:
+        return
+    uid = callback.from_user.id
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute("DELETE FROM payments WHERE user_id = ? AND status = 'wait'", (uid,))
+        await db.execute(
+            "INSERT INTO payments (user_id, plan, status, created_at) VALUES (?, ?, 'wait', ?)",
+            (uid, n, utc_now().strftime(TS_FMT)),
+        )
+        await db.commit()
+    info = (await get_setting("pay_info")) or "To‘lov rekvizitlari hali kiritilmagan. Admin bilan bog‘laning."
+    name, days, _p, cap = PLANS[n]
+    await send_safe_html(
+        callback.message,
+        f"{PLAN_ICON[n]} <b>{name}</b> — {days // 30} oy — {html.escape(await plan_price(n))}\n\n"
+        f"💳 <b>To‘lov:</b>\n{html.escape(info)}\n\n"
+        "To‘lovdan keyin <b>chek skrinshotini</b> shu yerga rasm qilib yuboring. Admin tasdiqlagach obuna faollashadi.",
+    )
+
+
+@dp.message(F.photo)
+async def payment_photo(message: Message):
+    uid = message.from_user.id
+    async with aiosqlite.connect(DB_NAME) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT * FROM payments WHERE user_id = ? AND status = 'wait' ORDER BY id DESC LIMIT 1", (uid,))
+        pay = await cur.fetchone()
+        if pay:
+            file_id = message.photo[-1].file_id
+            await db.execute("UPDATE payments SET status = 'review', file_id = ? WHERE id = ?", (file_id, pay["id"]))
+            await db.commit()
+    if not pay:
+        await send_safe_html(message, "Rasm olindi, lekin to‘lov tanlanmagan. Avval 💎 Obuna bo‘limidan tarifni tanlang.")
+        return
+    if not ADMIN_IDS:
+        await send_safe_html(message, "⚠️ Admin sozlanmagan, to‘lovni tekshirib bo‘lmaydi.")
+        return
+    name, days, _p, _c = PLANS[pay["plan"]]
+    who = getattr(message.from_user, "full_name", "") or str(uid)
+    uname = getattr(message.from_user, "username", None)
+    caption = (
+        f"💳 <b>To‘lov cheki #{pay['id']}</b>\n"
+        f"Foydalanuvchi: {html.escape(who)}{(' @' + html.escape(uname)) if uname else ''} (ID <code>{uid}</code>)\n"
+        f"Tarif: <b>{name}</b> ({days // 30} oy) — {html.escape(await plan_price(pay['plan']))}"
+    )
+    for admin in ADMIN_IDS:
+        try:
+            await bot.send_photo(admin, file_id, caption=caption, parse_mode="HTML", reply_markup=pay_kb(pay["id"]))
+        except Exception:
+            log.exception("Chek adminga yuborilmadi: %s", admin)
+    await send_safe_html(message, "✅ Chek qabul qilindi. Admin tekshirgach obunangiz faollashadi, sizga xabar keladi.")
+
+
+@dp.callback_query(F.data.startswith("pay:"))
+async def pay_decision(callback: CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer("Faqat admin.", show_alert=True)
+        return
+    await callback.answer()
+    try:
+        _, action, pid = callback.data.split(":")
+        pid = int(pid)
+    except ValueError:
+        return
+    async with aiosqlite.connect(DB_NAME) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT * FROM payments WHERE id = ?", (pid,))
+        pay = await cur.fetchone()
+    if not pay or pay["status"] != "review":
+        if callback.message:
+            await callback.message.answer("Bu to‘lov allaqachon ko‘rib chiqilgan yoki topilmadi.")
+        return
+    uid, plan = pay["user_id"], pay["plan"]
+    if action == "ok":
+        exp = await activate_sub(uid, plan)
+        status, note, user_msg = (
+            "ok", f"✅ #{pid} tasdiqlandi, {_fmt_exp(exp.strftime(TS_FMT))} gacha.",
+            f"✅ To‘lov tasdiqlandi! <b>{PLANS[plan][0]}</b> obunangiz {_fmt_exp(exp.strftime(TS_FMT))} gacha faol. "
+            "Signallar avtomatik keladi.",
+        )
+    else:
+        status, note, user_msg = (
+            "no", f"❌ #{pid} rad etildi.",
+            "❌ To‘lov tasdiqlanmadi. Chek aniq ko‘rinishini tekshirib, qayta yuboring yoki admin bilan bog‘laning.",
+        )
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute("UPDATE payments SET status = ? WHERE id = ?", (status, pid))
+        await db.commit()
+    try:
+        await bot.send_message(uid, user_msg, parse_mode="HTML")
+    except Exception:
+        note += " (foydalanuvchiga xabar yuborilmadi)"
+    if callback.message:
+        await callback.message.answer(note)
+
+
+async def subs_tick():
+    """Soatiga bir marta: tugashiga 3 kun qolganda eslatadi, tugaganda xabar beradi."""
+    global _last_subs_tick
+    if time.monotonic() - _last_subs_tick < 3600:
+        return
+    _last_subs_tick = time.monotonic()
+    now = utc_now()
+    now_s, soon = now.strftime(TS_FMT), (now + timedelta(days=3)).strftime(TS_FMT)
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute("SELECT user_id, expires_at, remind FROM subscriptions")
+        rows = await cur.fetchall()
+    for uid, exp, remind in rows:
+        msg, new = None, remind
+        if exp <= now_s and remind < 2:
+            msg, new = "⌛ Obuna muddatingiz tugadi. Davom ettirish uchun 💎 Obuna bo‘limiga kiring.", 2
+        elif now_s < exp <= soon and remind < 1:
+            msg, new = f"⏰ Obunangiz {_fmt_exp(exp)} da tugaydi. Uzluksiz signal olish uchun 💎 Obuna bo‘limidan yangilang.", 1
+        if msg:
+            try:
+                await bot.send_message(uid, msg)
+            except Exception:
+                pass
+            async with aiosqlite.connect(DB_NAME) as db:
+                await db.execute("UPDATE subscriptions SET remind = ? WHERE user_id = ?", (new, uid))
+                await db.commit()
+
+
+# Admin: tarif sozlamalari
+async def _admin_only(message: Message) -> bool:
+    if not is_admin(message):
+        await send_safe_html(message, "Bu buyruq faqat admin uchun.")
+        return False
+    return True
+
+
+@dp.message(Command("setprice"))
+async def cmd_setprice(message: Message):
+    if not await _admin_only(message):
+        return
+    parts = (message.text or "").split(maxsplit=2)
+    if len(parts) < 3 or not parts[1].isdigit() or int(parts[1]) not in PLANS:
+        await send_safe_html(message, "Foydalanish: <code>/setprice 1 $14</code> (1=Start, 2=Pro, 3=VIP)")
+        return
+    await set_setting(f"price_{parts[1]}", parts[2].strip()[:40])
+    await send_safe_html(message, f"✅ {PLANS[int(parts[1])][0]} narxi: {html.escape(parts[2].strip()[:40])}")
+
+
+@dp.message(Command("setpay"))
+async def cmd_setpay(message: Message):
+    if not await _admin_only(message):
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2:
+        await send_safe_html(message, "Foydalanish: <code>/setpay Karta: 8600 ... Ism Familiya</code>")
+        return
+    await set_setting("pay_info", parts[1].strip()[:500])
+    await send_safe_html(message, "✅ To‘lov rekvizitlari saqlandi.")
+
+
+@dp.message(Command("paywall"))
+async def cmd_paywall(message: Message):
+    if not await _admin_only(message):
+        return
+    parts = (message.text or "").split()
+    if len(parts) > 1:
+        if parts[1].lower() not in ("on", "off"):
+            await send_safe_html(message, "Foydalanish: <code>/paywall on</code> yoki <code>/paywall off</code>")
+            return
+        await set_setting("paywall", parts[1].lower())
+    on = await paywall_on()
+    await send_safe_html(
+        message,
+        "🔒 <b>Obuna majburiy</b>: signallar faqat faol obunachilarga boradi." if on
+        else "🔓 <b>Obuna majburiy emas</b>: signallar hamma obunachiga boradi.",
+    )
+
+
+@dp.message(Command("grant"))
+async def cmd_grant(message: Message):
+    if not await _admin_only(message):
+        return
+    parts = (message.text or "").split()
+    if len(parts) < 3 or not parts[1].isdigit() or not parts[2].isdigit() or int(parts[2]) not in PLANS:
+        await send_safe_html(message, "Foydalanish: <code>/grant 123456789 2</code> (ID, tarif: 1=Start, 2=Pro, 3=VIP)")
+        return
+    uid, plan = int(parts[1]), int(parts[2])
+    exp = await activate_sub(uid, plan)
+    try:
+        await bot.send_message(uid, f"✅ Sizga <b>{PLANS[plan][0]}</b> obunasi berildi: {_fmt_exp(exp.strftime(TS_FMT))} gacha.", parse_mode="HTML")
+    except Exception:
+        pass
+    await send_safe_html(message, f"✅ {uid}: {PLANS[plan][0]}, {_fmt_exp(exp.strftime(TS_FMT))} gacha.")
+
+
+@dp.message(Command("revoke"))
+async def cmd_revoke(message: Message):
+    if not await _admin_only(message):
+        return
+    parts = (message.text or "").split()
+    if len(parts) < 2 or not parts[1].isdigit():
+        await send_safe_html(message, "Foydalanish: <code>/revoke 123456789</code>")
+        return
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute("DELETE FROM subscriptions WHERE user_id = ?", (int(parts[1]),))
+        await db.commit()
+    await send_safe_html(message, "🗑 Obuna bekor qilindi." if cur.rowcount else "Bu foydalanuvchining obunasi yo‘q.")
+
+
+@dp.message(Command("subs"))
+async def cmd_subs(message: Message):
+    if not await _admin_only(message):
+        return
+    plans = await active_sub_plans()
+    soon = (utc_now() + timedelta(days=7)).strftime(TS_FMT)
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute("SELECT COUNT(*) FROM subscriptions WHERE expires_at > ? AND expires_at <= ?", (utc_now().strftime(TS_FMT), soon))
+        expiring = int((await cur.fetchone())[0])
+        cur = await db.execute("SELECT COUNT(*) FROM payments WHERE status = 'review'")
+        pending = int((await cur.fetchone())[0])
+    by_plan = {n: sum(1 for p in plans.values() if p == n) for n in PLANS}
+    lines = [
+        "💎 <b>Obunachilar</b>",
+        f"• Majburiy obuna: <b>{'YOQILGAN' if await paywall_on() else 'o‘chiq'}</b>",
+        f"• Faol obunalar: <b>{len(plans)}</b> (" + ", ".join(f"{PLANS[n][0]}: {c}" for n, c in by_plan.items()) + ")",
+        f"• 7 kun ichida tugaydi: {expiring}",
+        f"• Tekshirilmagan cheklar: {pending}",
+    ]
+    for n in PLANS:
+        lines.append(f"• {PLANS[n][0]} narxi: {html.escape(await plan_price(n))}")
+    await send_safe_html(message, "\n".join(lines))
+
+
+# --------------------------------------------------------------------------
 # Savol-javob (AI)
 # --------------------------------------------------------------------------
 def cooldown_left(user_id: int, seconds: int = 10) -> int:
@@ -2469,7 +2893,7 @@ async def ask_question(question: str, rows: list[dict]) -> str:
 main_menu = ReplyKeyboardMarkup(
     keyboard=[
         [KeyboardButton(text=GOLD_LABEL), KeyboardButton(text=REPORT_LABEL)],
-        [KeyboardButton(text=NEWS_LABEL), KeyboardButton(text=HELP_LABEL)],
+        [KeyboardButton(text=NEWS_LABEL), KeyboardButton(text=SUB_LABEL)],
     ],
     resize_keyboard=True,
     input_field_placeholder="Bo‘limni tanlang yoki savol yozing",
@@ -2491,7 +2915,8 @@ START_TEXT = (
     "🥇 <b>Gold Signal</b> — oxirgi signal\n"
     "📅 <b>Kunlik hisobot</b> — kun natijalari\n"
     "🗓 <b>Haftalik newslar</b> — shu haftadagi muhim yangiliklar (kunlik va haftalik), natijalar tarixi va AI taxmini\n"
-    "ℹ️ <b>Yordam</b> — bot haqida qisqacha\n\n"
+    "💎 <b>Obuna</b> — signal tariflari (Start, Pro, VIP) va to‘lov\n"
+    "ℹ️ Bot haqida qisqacha: /help\n\n"
     "Yangi signal chiqsa, sizga avtomatik yuboriladi. To‘xtatish: /stop"
 )
 HELP_TEXT = (
@@ -2504,6 +2929,7 @@ HELP_TEXT = (
     "🗓 <b>Haftalik newslar</b> — bugungi va shu haftadagi muhim iqtisodiy yangiliklar kalendari (🔴 juda muhim, 🟠 muhim), "
     "shuningdek yangilikdan keyin oltin qanday yurgani va AI taxmini. "
     "Yangilikdan bir necha daqiqa oldin news signal yuboriladi.\n\n"
+    "💎 <b>Obuna</b> — avtomatik signallar uchun 3 ta tarif: Start, Pro, VIP. To‘lovdan keyin chekni yuborasiz, admin tasdiqlaydi.\n\n"
     "To‘xtatish: /stop, qayta yoqish: /start.\n"
     "Savolingiz bo‘lsa, shunchaki yozing, AI javob beradi.\n\n"
     "⚠️ Bu moliyaviy maslahat emas. Risk o‘zingizda: SL ni doim qo‘ying."
@@ -2579,6 +3005,7 @@ PUBLIC_COMMANDS = [
     BotCommand(command="help", description="Bot qanday ishlaydi"),
     BotCommand(command="report", description="Kunlik hisobot"),
     BotCommand(command="stop", description="Signallarni o‘chirish"),
+    BotCommand(command="mysub", description="Obuna holatim"),
 ]
 ADMIN_COMMANDS = PUBLIC_COMMANDS + [
     BotCommand(command="signal", description="Yangi gold signal yuborish"),
@@ -2595,6 +3022,12 @@ ADMIN_COMMANDS = PUBLIC_COMMANDS + [
     BotCommand(command="news", description="Rejalashtirilgan yangiliklar"),
     BotCommand(command="delnews", description="Yangilikni o‘chirish"),
     BotCommand(command="status", description="Bot holati va narx oqimi"),
+    BotCommand(command="setprice", description="Tarif narxini o‘rnatish"),
+    BotCommand(command="setpay", description="To‘lov rekvizitlarini o‘rnatish"),
+    BotCommand(command="paywall", description="Obunani majburiy qilish: on/off"),
+    BotCommand(command="grant", description="Foydalanuvchiga obuna berish"),
+    BotCommand(command="revoke", description="Obunani bekor qilish"),
+    BotCommand(command="subs", description="Obunachilar statistikasi"),
 ]
 
 
@@ -2766,10 +3199,7 @@ async def legacy_other_menu(message: Message):
     elif kind == "gold":
         await gold_latest(message)
     else:
-        await send_safe_html(
-            message,
-            "💎 Hozircha botdagi hamma imkoniyatlar bepul. Signallarni to‘xtatish: /stop, qayta yoqish: /start.",
-        )
+        await send_safe_html(message, await plans_text(message.from_user.id), reply_markup=plans_kb())
 
 
 @dp.message(F.text == FORECAST_LABEL)
@@ -2803,6 +3233,16 @@ async def gold_latest(message: Message):
     sig = await latest_gold_signal()
     if not sig:
         await send_safe_html(message, "Hozircha gold signal berilmagan.")
+        return
+    if not await can_see_signals(message.from_user.id):
+        pips = f" ({sig['result_pips']:+.0f} pip)" if sig.get("result_pips") is not None else ""
+        await send_safe_html(
+            message,
+            "🔒 <b>Signallar faqat obunachilar uchun.</b>\n"
+            f"Oxirgi signal holati: {GOLD_STATUS_LABEL[sig['status']]}{pips}\n\n"
+            "💎 Obuna bo‘lsangiz, kirish zonasi, SL va TP darajalarini avtomatik olasiz.",
+            reply_markup=plans_kb(),
+        )
         return
     await send_safe_html(message, "<b>Oxirgi signal:</b>\n\n" + render_gold_signal(sig))
 
