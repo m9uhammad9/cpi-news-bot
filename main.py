@@ -1,6 +1,7 @@
 import asyncio
 import hmac
 import html
+import io
 import json
 import logging
 import os
@@ -16,6 +17,7 @@ from aiogram import BaseMiddleware, Bot, Dispatcher, F
 from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
 from aiogram.filters import Command, CommandStart
 from aiogram.types import (
+    BufferedInputFile,
     BotCommand,
     BotCommandScopeChat,
     Message,
@@ -35,6 +37,7 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
 log = logging.getLogger("xauusd-bot")
+logging.getLogger("aiogram.event").setLevel(logging.WARNING)  # har bir xabar uchun INFO yozmaslik
 
 # --------------------------------------------------------------------------
 # Sozlamalar. Maxfiy qiymatlar FAQAT environment variable orqali beriladi.
@@ -284,8 +287,10 @@ async def init_db():
             """
         )
         cur = await db.execute("PRAGMA table_info(news_schedule)")
-        if "auto" not in {r[1] for r in await cur.fetchall()}:
-            await db.execute("ALTER TABLE news_schedule ADD COLUMN auto INTEGER NOT NULL DEFAULT 0")
+        ncols = {r[1] for r in await cur.fetchall()}
+        for name in ("auto", "recorded"):
+            if name not in ncols:
+                await db.execute(f"ALTER TABLE news_schedule ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0")
         await db.commit()
 
 
@@ -1653,6 +1658,7 @@ async def news_loop():
         try:
             await get_calendar()
             await news_tick()
+            await record_reactions()
             await feed_watchdog()
         except Exception:
             log.exception("News/watchdog xatosi")
@@ -1791,7 +1797,7 @@ async def cmd_status(message: Message):
         f"• Narx manbai: {'Twelve Data' if TWELVEDATA_API_KEY else 'TradingView webhook'}\n"
         f"• Narx oqimi: {feed}\n"
         f"• Bugungi avto-signallar: {len(todays)}/{MAX_SIGNALS_PER_DAY}\n"
-        f"• Rejalashtirilgan yangiliklar: {upcoming}",
+        f"• Rejalashtirilgan yangiliklar: {upcoming}\n" + await engine_diagnosis(),
     )
 
 
@@ -2031,9 +2037,13 @@ def cal_kb(mode: str, offset: int, flt: str) -> InlineKeyboardMarkup:
         rows = [
             [b("⬅️ Oldingi kun", f"cal:d:{offset - 1}:{flt}"), b("Keyingi kun ➡️", f"cal:d:{offset + 1}:{flt}")],
             [b("🗓 Haftalik", f"cal:w:{flt}"), b(flt_text, f"cal:d:{offset}:{other}")],
+            [b("🖼 Rasm sifatida", f"cal:img:d:{offset}:{flt}")],
         ]
     else:
-        rows = [[b("📆 Kunlik (bugun)", f"cal:d:0:{flt}"), b(flt_text, f"cal:w:{other}")]]
+        rows = [
+            [b("📆 Kunlik (bugun)", f"cal:d:0:{flt}"), b(flt_text, f"cal:w:{other}")],
+            [b("🖼 Rasm sifatida", f"cal:img:w:{flt}")],
+        ]
     rows.append([b("⬅️ Orqaga", "cal:menu")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -2047,6 +2057,19 @@ async def cal_cb(callback: CallbackQuery):
     if parts[1] == "menu":
         await edit_or_send(callback.message, CAL_MENU_TEXT, cal_menu_kb())
         return
+    if parts[1] == "img":
+        try:
+            if parts[2] == "d":
+                mode, off, flt = "d", int(parts[3]), parts[4]
+            elif parts[2] == "w":
+                mode, off, flt = "w", 0, parts[3]
+            else:
+                return
+        except (IndexError, ValueError):
+            return
+        if flt in ("usd", "all") and -7 <= off <= 7:
+            await send_calendar_image(callback.message, callback.from_user.id, mode, off, flt)
+        return
     try:
         if parts[1] == "d":
             mode, off, flt = "d", int(parts[2]), parts[3]
@@ -2059,6 +2082,355 @@ async def cal_cb(callback: CallbackQuery):
     if flt not in ("usd", "all") or not -7 <= off <= 7:
         return
     await edit_or_send(callback.message, await calendar_text(mode, off, flt), cal_kb(mode, off, flt))
+
+
+# --------------------------------------------------------------------------
+# Rasm, PDF va tarixni avtomatik yozish
+# --------------------------------------------------------------------------
+# Rasm (kalendar), PDF (tarix) va yangilikdan keyingi narx harakatini avtomatik yozish
+REACTION_MIN = int(os.getenv("REACTION_MIN", "15"))
+IMPACT_COLOR = {"high": "#e0453a", "medium": "#f0932b", "low": "#f1c40f"}
+CAL_IMG_MAX = 90
+_render_lock = asyncio.Lock()
+_last_render: dict[int, float] = {}
+
+
+def plain_label(code: str) -> str:
+    """Emojisiz nom (rasm/PDF shriftida emoji yo'q): '📊 CPI (Infilyatsiya)' -> 'CPI (Infilyatsiya)'."""
+    return news_label(code).split(" ", 1)[-1]
+
+
+def render_cooldown(user_id: int, seconds: int = 8) -> int:
+    now = time.monotonic()
+    last = _last_render.get(user_id, -1e9)
+    if now - last < seconds:
+        return int(seconds - (now - last)) + 1
+    _last_render[user_id] = now
+    return 0
+
+
+def _table_figure(title, subtitle, columns, rows, footer, width=1100, row_h=32, min_height=0):
+    """Jadval rasmi. columns: [(sarlavha, x, hizalash, max_belgi)]; rows: {"kind": "section"|"row", ...}.
+    Sarlavhasi 'Muhimlik' bo'lgan ustunda rangli kvadrat chiziladi."""
+    from matplotlib.figure import Figure
+    from matplotlib.patches import Rectangle
+
+    top, head_h, foot_h, sec_h = 104, 34, 18 + 16 * len(footer), 30
+    height = max(top + head_h + sum(sec_h if r["kind"] == "section" else row_h for r in rows) + foot_h, min_height)
+    fig = Figure(figsize=(width / 100, height / 100), dpi=100)
+    fig.patch.set_facecolor("#ffffff")
+    ax = fig.add_axes([0, 0, 1, 1])
+    ax.set_xlim(0, width)
+    ax.set_ylim(height, 0)
+    ax.axis("off")
+    ax.add_patch(Rectangle((0, 0), width, 64, color="#1f2a44"))
+    ax.text(24, 33, title, va="center", ha="left", fontsize=17, fontweight="bold", color="#ffffff")
+    ax.text(24, 84, subtitle, va="center", ha="left", fontsize=9.5, color="#5b6575")
+    ax.add_patch(Rectangle((0, top), width, head_h, color="#2f4066"))
+    for h, x, align, _ in columns:
+        ax.text(x, top + head_h / 2, "" if h == "Muhimlik" else h, va="center", ha=align,
+                fontsize=9.5, fontweight="bold", color="#ffffff")
+    y = top + head_h
+    shade = False
+    for r in rows:
+        if r["kind"] == "section":
+            ax.add_patch(Rectangle((0, y), width, sec_h, color="#dfe7f5"))
+            ax.text(24, y + sec_h / 2, r["text"], va="center", ha="left", fontsize=10.5,
+                    fontweight="bold", color="#1f2a44")
+            y += sec_h
+            shade = False
+            continue
+        if shade:
+            ax.add_patch(Rectangle((0, y), width, row_h, color="#f4f6fa"))
+        shade = not shade
+        for ci, (h, x, align, maxc) in enumerate(columns):
+            if h == "Muhimlik":
+                if r.get("color"):
+                    ax.add_patch(Rectangle((x - 9, y + row_h / 2 - 7), 18, 14, color=r["color"]))
+                continue
+            txt = str(r["cells"][ci])
+            if maxc and len(txt) > maxc:
+                txt = txt[: maxc - 1] + "…"
+            ax.text(x, y + row_h / 2, txt, va="center", ha=align, fontsize=9.5, color="#1b2433")
+        y += row_h
+    for i, line in enumerate(footer):
+        ax.text(24, height - foot_h + 16 + 16 * i, line, va="center", ha="left", fontsize=8.5, color="#5b6575")
+    return fig
+
+
+def _png_bytes(fig) -> bytes:
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=100)
+    return buf.getvalue()
+
+
+def _select_events(events: list[dict], mode: str, day: date, flt: str) -> list[dict]:
+    evs = [e for e in events if e["impact"] in ("high", "medium") and (flt == "all" or e["cur"] == "USD")]
+    if mode == "d":
+        evs = [e for e in evs if e["when"].astimezone(LOCAL_TZ).date() == day]
+    return evs
+
+
+def render_calendar_png(events: list[dict], mode: str, day: date, flt: str, updated: datetime | None) -> bytes:
+    evs = _select_events(events, mode, day, flt)
+    rows: list[dict] = []
+    cur_day = None
+    for e in evs[:CAL_IMG_MAX]:
+        d = e["when"].astimezone(LOCAL_TZ).date()
+        if mode == "w" and d != cur_day:
+            rows.append({"kind": "section", "text": fmt_day(d)})
+            cur_day = d
+        star = "  ★" if news_code_for(e["title"], e["cur"]) else ""
+        rows.append(
+            {
+                "kind": "row",
+                "color": IMPACT_COLOR.get(e["impact"]),
+                "cells": [
+                    e["when"].astimezone(LOCAL_TZ).strftime("%H:%M"), e["cur"], "",
+                    e["title"] + star, e["actual"] or "–", e["forecast"] or "–", e["previous"] or "–",
+                ],
+            }
+        )
+    if len(evs) > CAL_IMG_MAX:
+        rows.append({"kind": "section", "text": f"… yana {len(evs) - CAL_IMG_MAX} ta yangilik (kunlik ko‘rinishda ko‘ring)"})
+    if not evs:
+        rows.append({"kind": "section", "text": "Bu davrda muhim yangilik yo‘q"})
+    columns = [
+        ("Vaqt", 28, "left", 8), ("Valyuta", 110, "left", 8), ("Muhimlik", 214, "center", 0),
+        ("Yangilik", 262, "left", 56), ("Natija", 850, "right", 10), ("Prognoz", 955, "right", 10),
+        ("Oldingi", 1068, "right", 10),
+    ]
+    title = f"Kunlik newslar — {fmt_day(day)}" if mode == "d" else "Haftalik newslar"
+    scope = "faqat USD (oltin uchun)" if flt == "usd" else "barcha valyutalar"
+    footer = [
+        f"Qizil — juda muhim, to‘q sariq — muhim. ★ — bot shu yangilikdan {NEWS_LEAD_MIN} daqiqa oldin news signal beradi.",
+        "Manba: Forex Factory"
+        + (f" · yangilangan {updated.astimezone(LOCAL_TZ).strftime('%H:%M')}" if updated else ""),
+    ]
+    fig = _table_figure(title, f"{BOT_TZ_NAME} vaqti · {scope}", columns, rows, footer)
+    return _png_bytes(fig)
+
+
+async def send_calendar_image(message: Message, user_id: int, mode: str, off: int, flt: str):
+    wait_s = render_cooldown(user_id)
+    if wait_s:
+        await message.answer(f"⏳ Iltimos, {wait_s} soniyadan keyin qayta urinib ko‘ring.")
+        return
+    events, updated = await get_calendar()
+    if not events:
+        await message.answer("⚠️ Kalendar hozir yuklanmadi. Birozdan keyin qayta urinib ko‘ring.")
+        return
+    day = local_now().date() + timedelta(days=off)
+    try:
+        async with _render_lock:
+            png = await asyncio.to_thread(render_calendar_png, events, mode, day, flt, updated)
+    except ImportError:
+        await message.answer("⚠️ Rasm yaratish uchun matplotlib o‘rnatilmagan (requirements.txt ni yangilang).")
+        return
+    except Exception:
+        log.exception("Kalendar rasmi yaratilmadi")
+        await message.answer("⚠️ Rasm yaratib bo‘lmadi. Matnli ko‘rinishdan foydalaning.")
+        return
+    cap = "🗓 Haftalik newslar" if mode == "w" else f"📆 Kunlik newslar — {fmt_day(day)}"
+    await message.answer_photo(BufferedInputFile(png, filename="newslar.png"), caption=f"{cap} · {BOT_TZ_NAME} vaqti")
+
+
+# ---- PDF: yangiliklardan keyin narx harakati tarixi (faqat bazadagi haqiqiy yozuvlar)
+async def history_rows_since(code: str, days: int) -> list[dict]:
+    since = (local_now().date() - timedelta(days=days)).isoformat()
+    async with aiosqlite.connect(DB_NAME) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(
+            "SELECT * FROM cpi_events WHERE news_code = ? AND event_date >= ? ORDER BY event_date DESC LIMIT 500",
+            (code, since),
+        )
+        return [dict(r) for r in await cur.fetchall()]
+
+
+def _history_pages(groups: list[tuple[str, str, list[dict]]], period: str, generated: str) -> list:
+    W = 827
+    sub = f"Davr: oxirgi {period} · tayyorlandi: {generated} ({BOT_TZ_NAME})"
+    footer = [
+        f"Real yozuvlar asosida. 1 pip = {PIP_SIZE:g} narx. Yurish — yangilikdan keyingi eng katta og‘ish, otkat — shu cho‘qqidan qaytish.",
+        "Avtomatik yozuvlarda hisob yangilikdan keyingi %d daqiqa bo‘yicha. Bu moliyaviy maslahat emas." % REACTION_MIN,
+    ]
+    title = "XAU/USD — yangiliklardan keyin narx harakati"
+
+    def pct(r):  # otkat foizi
+        return f"{r['otkat_pts'] / r['move_pts'] * 100:.0f}%" if r["move_pts"] > 0 else "–"
+
+    sum_cols = [
+        ("Yangilik", 28, "left", 30), ("Soni", 380, "right", 6), ("Yurish (pip)", 500, "right", 10),
+        ("Otkat (pip)", 620, "right", 10), ("Otkat %", 715, "right", 8), ("▲ / ▼", 800, "right", 10),
+    ]
+    sum_rows = []
+    for code, label, rows in groups:
+        n = len(rows)
+        am = sum(r["move_pts"] for r in rows) / n
+        ao = sum(r["otkat_pts"] for r in rows) / n
+        up = sum(1 for r in rows if r["direction"] == "▲")
+        sum_rows.append({"kind": "row", "cells": [label, n, f"{am:.0f}", f"{ao:.0f}", f"{ao / am * 100:.0f}%" if am else "–", f"{up} / {n - up}"]})
+    pages = [_table_figure(title, sub, sum_cols, sum_rows, footer, width=W, row_h=30, min_height=1169)]
+
+    det_cols = [
+        ("Sana", 28, "left", 12), ("Yangilik", 130, "left", 26), ("Narx (oldin)", 395, "right", 10),
+        ("Yo‘nalish", 480, "center", 4), ("Yurish (pip)", 610, "right", 10), ("Otkat (pip)", 710, "right", 10),
+        ("Otkat %", 800, "right", 8),
+    ]
+    flat: list[dict] = []
+    for code, label, rows in groups:
+        flat.append({"kind": "section", "text": f"{label} — {len(rows)} ta yozuv"})
+        for r in rows:
+            flat.append({"kind": "row", "cells": [r["event_date"], label, f"{r['price']:.2f}", r["direction"],
+                                                 f"{r['move_pts']:.0f}", f"{r['otkat_pts']:.0f}", pct(r)]})
+    cap = 31
+    chunks, cur = [], []
+    for item in flat:
+        if len(cur) >= cap:
+            if cur and cur[-1]["kind"] == "section":
+                item_back = cur.pop()
+                chunks.append(cur)
+                cur = [item_back]
+            else:
+                chunks.append(cur)
+                cur = []
+        cur.append(item)
+    if cur:
+        chunks.append(cur)
+    for ch in chunks:
+        pages.append(_table_figure(title, sub, det_cols, ch, footer, width=W, row_h=30, min_height=1169))
+    return pages
+
+
+def render_history_pdf(groups: list[tuple[str, str, list[dict]]], period: str, generated: str) -> bytes:
+    from matplotlib.backends.backend_pdf import PdfPages
+
+    pages = _history_pages(groups, period, generated)
+    buf = io.BytesIO()
+    with PdfPages(buf, metadata={"Title": "XAU/USD yangiliklar tarixi"}) as pdf:
+        for fig in pages:
+            pdf.savefig(fig)
+    return buf.getvalue()
+
+
+@dp.callback_query(F.data.startswith("pdf:"))
+async def pdf_cb(callback: CallbackQuery):
+    await callback.answer()
+    if not callback.message:
+        return
+    try:
+        _, code, yrs = callback.data.split(":")
+    except ValueError:
+        return
+    if (code != "all" and code not in VALID_CODES) or yrs not in ("1", "5"):
+        return
+    wait_s = render_cooldown(callback.from_user.id)
+    if wait_s:
+        await callback.message.answer(f"⏳ Iltimos, {wait_s} soniyadan keyin qayta urinib ko‘ring.")
+        return
+    codes = [c for c, _ in NEWS_TYPES] if code == "all" else [code]
+    groups = []
+    for c in codes:
+        rows = await history_rows_since(c, 365 * int(yrs))
+        if rows:
+            groups.append((c, plain_label(c), rows))
+    if not groups:
+        await send_safe_html(
+            callback.message,
+            "📄 <b>PDF tarix</b>\n\n"
+            f"Oxirgi {yrs} yil uchun hozircha real yozuv yo‘q. Bot har bir muhim USD yangiligidan keyin narx "
+            "harakatini (yurish va otkat, pip) avtomatik yozib boradi, shuning uchun tarix yangiliklar o‘tgan sari to‘lib boradi.\n"
+            "Raqamlar to‘qib chiqarilmaydi: faqat haqiqiy yozuvlar PDF ga kiradi.",
+            reply_markup=news_back_kb(code if code != "all" else "CPI"),
+        )
+        return
+    note = await callback.message.answer("⏳ PDF tayyorlanmoqda...")
+    try:
+        async with _render_lock:
+            pdf = await asyncio.to_thread(render_history_pdf, groups, f"{yrs} yil", local_now().strftime("%d.%m.%Y %H:%M"))
+        total = sum(len(r) for _, _, r in groups)
+        name = f"yangiliklar_tarixi_{code.lower()}_{yrs}yil.pdf"
+        await callback.message.answer_document(
+            BufferedInputFile(pdf, filename=name),
+            caption=f"📄 Yangiliklar tarixi · {yrs} yil · {total} ta real yozuv",
+        )
+    except ImportError:
+        await callback.message.answer("⚠️ PDF yaratish uchun matplotlib o‘rnatilmagan (requirements.txt ni yangilang).")
+    except Exception:
+        log.exception("PDF yaratilmadi")
+        await callback.message.answer("⚠️ PDF yaratib bo‘lmadi, birozdan keyin qayta urinib ko‘ring.")
+    finally:
+        try:
+            await note.delete()
+        except Exception:
+            pass
+
+
+# ---- yangilikdan keyingi narx harakatini avtomatik yozib borish (tarix shu yerdan to'ladi)
+async def compute_reaction(when: datetime) -> dict | None:
+    a = (when - timedelta(minutes=3)).strftime(TS_FMT)
+    b = (when + timedelta(minutes=REACTION_MIN)).strftime(TS_FMT)
+    async with aiosqlite.connect(DB_NAME) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT * FROM bars WHERE ts >= ? AND ts <= ? ORDER BY ts ASC", (a, b))
+        bars = [dict(r) for r in await cur.fetchall()]
+    w = when.strftime(TS_FMT)
+    before = [x for x in bars if x["ts"] <= w]
+    after = [x for x in bars if x["ts"] > w]
+    if not before or len(after) < max(REACTION_MIN - 3, 5):
+        return None  # narx ma'lumoti yetarli emas: to'qib chiqarmaymiz
+    ref = before[-1]["c"]
+    hi, lo = max(x["h"] for x in after), min(x["l"] for x in after)
+    up, dn = hi - ref, ref - lo
+    direction, extreme, move = ("▲", hi, up) if up >= dn else ("▼", lo, dn)
+    return {
+        "price": ref, "direction": direction,
+        "move": move / PIP_SIZE, "otkat": abs(extreme - after[-1]["c"]) / PIP_SIZE,
+    }
+
+
+async def record_reactions() -> int:
+    now = utc_now()
+    ready = (now - timedelta(minutes=REACTION_MIN + 1)).strftime(TS_FMT)
+    oldest = (now - timedelta(hours=24)).strftime(TS_FMT)
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute(
+            "SELECT id, code, when_utc FROM news_schedule WHERE recorded = 0 AND when_utc <= ? AND when_utc > ?",
+            (ready, oldest),
+        )
+        rows = await cur.fetchall()
+    saved = 0
+    for sid, code, when_s in rows:
+        when = _parse_ts(when_s)
+        r = await compute_reaction(when)
+        state = 2
+        if r:
+            ld = when.astimezone(LOCAL_TZ).date()
+            await add_event(code, ld.isoformat(), ld.year, round(r["price"], 2), r["direction"],
+                            round(r["move"], 1), round(r["otkat"], 1), "auto")
+            state, saved = 1, saved + 1
+        async with aiosqlite.connect(DB_NAME) as db:
+            await db.execute("UPDATE news_schedule SET recorded = ? WHERE id = ?", (state, sid))
+            await db.commit()
+    return saved
+
+
+async def engine_diagnosis() -> str:
+    now = utc_now()
+    notes = []
+    if now.weekday() >= 5:
+        notes.append("Hozir dam olish kuni: oltin bozori yopiq, avto-signal dushanba 07:00 UTC dan boshlanadi.")
+    elif not (TRADE_START_UTC <= now.hour < TRADE_END_UTC):
+        notes.append(f"Hozir savdo soati emas ({TRADE_START_UTC:02d}:00–{TRADE_END_UTC:02d}:00 UTC).")
+    if not TWELVEDATA_API_KEY and not BARS:
+        notes.append("Narx manbai yo‘q: Railway Variables'ga TWELVEDATA_API_KEY qo‘shing.")
+    elif BARS and not bars_ok(BARS):
+        notes.append("Narx shamlari hali yetarli emas (kamida 40 ta kerak).")
+    if await signal_mode() == "paper":
+        notes.append("Sinov rejimi: signallar faqat sizga keladi, obunachilarga emas (/mode live).")
+    if not notes:
+        return "• Engine tayyor: signal shartlari kutilmoqda."
+    return "• Nega signal yo‘q?\n" + "\n".join("   – " + n for n in notes)
 
 
 # --------------------------------------------------------------------------
@@ -2145,6 +2517,12 @@ def news_label(code: str) -> str:
 def news_list_kb() -> InlineKeyboardMarkup:
     btns = [InlineKeyboardButton(text=label, callback_data=f"nw:{code}") for code, label in NEWS_TYPES]
     rows = [btns[i : i + 2] for i in range(0, len(btns), 2)]
+    rows.append(
+        [
+            InlineKeyboardButton(text="📄 Hammasi PDF (1 yil)", callback_data="pdf:all:1"),
+            InlineKeyboardButton(text="📄 Hammasi PDF (5 yil)", callback_data="pdf:all:5"),
+        ]
+    )
     rows.append([InlineKeyboardButton(text="⬅️ Orqaga", callback_data="cal:menu")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -2167,6 +2545,10 @@ def news_card_kb(code: str) -> InlineKeyboardMarkup:
             [InlineKeyboardButton(text="🔮 AI signal (keyingi yangilik)", callback_data=f"fc:{code}")],
             [hist("📜 1 yil", "1"), hist("📜 2 yil", "2"), hist("📜 3 yil", "3"), hist("📜 5 yil", "5")],
             [hist("🗂 Barcha tarix", "all")],
+            [
+                InlineKeyboardButton(text="📄 PDF (1 yil)", callback_data=f"pdf:{code}:1"),
+                InlineKeyboardButton(text="📄 PDF (5 yil)", callback_data=f"pdf:{code}:5"),
+            ],
             [InlineKeyboardButton(text="⬅️ Orqaga", callback_data="nw:menu")],
         ]
     )
