@@ -3998,12 +3998,12 @@ async def cmd_signal(message: Message):
     err = validate_levels(side, entry, sl, tp1, tp2)
     if err:
         await send_safe_html(message, "⚠️ " + html.escape(err))
-        return
+    return
     sig, created = await create_gold_signal(side, entry, sl, tp1, tp2, parts[6][:200] if len(parts) > 6 else "")
     if not created:
         await send_safe_html(message, f"⚠️ Xuddi shunday signal 2 daqiqa ichida allaqachon berilgan (#{sig['id']}).")
         return
-gold_text = await render_gold_signal(sig)
+    gold_text = await render_gold_signal(sig)
     sent, failed = await broadcast(gold_text, "gold", photo_path=candle_photo_for_side(sig["side"]))
     await send_safe_html(
         message,
@@ -4011,7 +4011,6 @@ gold_text = await render_gold_signal(sig)
         "Natija chiqqach, pastdagi tugmalardan birini bosing:",
         reply_markup=result_kb(sig["id"], bool(sig.get("tp3"))),
     )
-
 
 @dp.message(Command("open"))
 async def cmd_open(message: Message):
