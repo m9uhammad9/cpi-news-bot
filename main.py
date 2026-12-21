@@ -332,6 +332,17 @@ async def init_db():
             )
             """
         )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS referrals (
+                referred_id INTEGER PRIMARY KEY,
+                referrer_id INTEGER NOT NULL,
+                verified INTEGER NOT NULL DEFAULT 0,
+                reward_claimed INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
         await db.commit()
 
 
@@ -824,13 +835,13 @@ def render_gold_signal(sig: dict) -> str:
     side = "🟢 BUY" if sig["side"] == "BUY" else "🔴 SELL"
     date_s, time_s = fmt_local_dt(sig["created_at"]).split(" ")
     lines = [
-        f"🕒 <b>{time_s}</b> · {date_s} ({html.escape(BOT_TZ_NAME)})",
+        f"🕒 <b>{time_s}</b> · {date_s}",
         f"🥇 <b>XAU/USD signal #{sig['id']}</b>",
     ]
     strat = STRATEGY_LABEL.get(sig.get("strategy") or "MANUAL", "")
     if strat:
         lines.append(f"🧠 {strat}")
-    lines += ["", f"📍 <b>{side}</b> @ <code>{e:.2f}</code>"]
+    lines += ["", f"📍 <b>{side}</b> <code>{e:.2f}</code>"]
     if sig.get("zone_lo") is not None and sig.get("zone_hi") is not None:
         lines.append(f"🎯 Kirish zonasi: <code>{sig['zone_lo']:.2f} – {sig['zone_hi']:.2f}</code>")
     lines.append(f"🛑 SL: <code>{sig['sl']:.2f}</code> (-{pips_between(sig['sl'], e):.0f} pip)")
@@ -2572,6 +2583,85 @@ async def activate_sub(uid: int, plan: int) -> datetime:
     return new_exp
 
 
+REFERRAL_GOAL = 5
+REFERRAL_BONUS_PLAN = 1  # Start
+
+
+async def register_referral(referred_id: int, referrer_id: int) -> bool:
+    if referrer_id <= 0 or referred_id == referrer_id:
+        return False
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute("SELECT 1 FROM users WHERE user_id = ?", (referrer_id,))
+        if not await cur.fetchone():
+            return False
+        cur = await db.execute("SELECT 1 FROM referrals WHERE referred_id = ?", (referred_id,))
+        if await cur.fetchone():
+            return False
+        await db.execute(
+            "INSERT INTO referrals (referred_id, referrer_id, verified, reward_claimed, created_at) VALUES (?, ?, 1, 0, ?)",
+            (referred_id, referrer_id, utc_now().strftime(TS_FMT)),
+        )
+        await db.commit()
+    await maybe_grant_referral_bonus(referrer_id)
+    return True
+
+
+async def maybe_grant_referral_bonus(referrer_id: int) -> bool:
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute(
+            "SELECT COUNT(*) FROM referrals WHERE referrer_id = ? AND verified = 1 AND reward_claimed = 0",
+            (referrer_id,),
+        )
+        cnt = int((await cur.fetchone())[0] or 0)
+        if cnt < REFERRAL_GOAL:
+            return False
+        await db.execute(
+            """
+            UPDATE referrals SET reward_claimed = 1
+            WHERE referred_id IN (
+                SELECT referred_id FROM referrals
+                WHERE referrer_id = ? AND verified = 1 AND reward_claimed = 0
+                ORDER BY created_at ASC LIMIT ?
+            )
+            """,
+            (referrer_id, REFERRAL_GOAL),
+        )
+        await db.commit()
+    exp = await activate_sub(referrer_id, REFERRAL_BONUS_PLAN)
+    try:
+        await bot.send_message(
+            referrer_id,
+            f"🎉 5 ta do‘stingiz tasdiqlandi! Sizga bonus <b>+1 oy Start</b> obunasi berildi ({_fmt_exp(exp.strftime(TS_FMT))} gacha).",
+            parse_mode="HTML",
+        )
+    except Exception:
+        pass
+    return True
+
+
+async def referral_stats(uid: int) -> dict:
+    bot_info = await bot.get_me()
+    uname = bot_info.username or "cpi_news_uz_bot"
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute(
+            "SELECT COUNT(*) FROM referrals WHERE referrer_id = ? AND verified = 1 AND reward_claimed = 0",
+            (uid,),
+        )
+        pending = int((await cur.fetchone())[0] or 0)
+        cur = await db.execute(
+            "SELECT COUNT(*) FROM referrals WHERE referrer_id = ? AND reward_claimed = 1",
+            (uid,),
+        )
+        claimed_rows = int((await cur.fetchone())[0] or 0)
+    return {
+        "link": f"https://t.me/{uname}?start=ref_{uid}",
+        "verified": pending,
+        "goal": REFERRAL_GOAL,
+        "left": max(REFERRAL_GOAL - pending, 0),
+        "bonuses": claimed_rows // REFERRAL_GOAL,
+    }
+
+
 def _fmt_exp(ts: str) -> str:
     return _parse_ts(ts).astimezone(LOCAL_TZ).strftime("%d.%m.%Y %H:%M")
 
@@ -2924,11 +3014,12 @@ nav .ico{font-size:22px}
 </style>
 </head>
 <body>
-<header><h1>XAU/USD Signal</h1><div class="mute" id="subtitle">Obuna va yangiliklar tarixi</div></header>
+<header><h1 id="title">XAU/USD Signal</h1><div class="mute" id="subtitle">Obuna va yangiliklar tarixi</div></header>
 <main id="view"></main>
 <nav>
   <button data-tab="plans" class="on"><span class="ico">💎</span>Obuna</button>
   <button data-tab="history"><span class="ico">📜</span>Tarix</button>
+  <button data-tab="referral"><span class="ico">👥</span>Referal</button>
   <button data-tab="profile"><span class="ico">👤</span>Profil</button>
 </nav>
 <script>
@@ -2939,7 +3030,7 @@ if (tg) { try { tg.ready(); tg.expand(); tg.setHeaderColor("#0a0a0c"); tg.setBac
 var INIT = tg ? (tg.initData || "") : "";
 var view = document.getElementById("view");
 var NEWS = [["all","Hammasi"],["CPI","CPI"],["NFP","NFP"],["FOMC","FOMC"],["PPI","PPI"],["CORE_CPI","Core CPI"],["GDP","GDP"]];
-var st = {tab:"plans", code:"all", years:1, plans:null, hist:null, pay:null, err:null};
+var st = {tab:"plans", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, err:null};
 
 function esc(s){ return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
 function toast(m){ if (tg && tg.showAlert) { tg.showAlert(m); } else { alert(m); } }
@@ -2955,8 +3046,9 @@ function api(path, body){
 function setTab(t){
   st.tab = t; st.err = null;
   Array.prototype.forEach.call(document.querySelectorAll("nav button"), function(b){ b.classList.toggle("on", b.getAttribute("data-tab") === t); });
-  document.getElementById("subtitle").textContent = t === "plans" ? "Signal obunasi" : (t === "history" ? "Yangiliklardan keyin narx harakati" : "Mening obunam");
-  if (t === "history") { loadHistory(); } else { loadPlans(); }
+  document.getElementById("title").textContent = t === "history" ? "XAU/USD Tarix" : (t === "referral" ? "Referal dasturi" : "XAU/USD Signal");
+  document.getElementById("subtitle").textContent = t === "plans" ? "Signal obunasi" : (t === "history" ? "Yangiliklardan keyin narx harakati" : (t === "referral" ? "5 ta do‘st = +1 oy Start bonus" : "Mening obunam"));
+  if (t === "history") { loadHistory(); } else if (t === "referral") { loadReferral(); } else { loadPlans(); }
   window.scrollTo(0, 0);
 }
 
@@ -2970,6 +3062,10 @@ function loadPlans(){
 function loadHistory(){
   loading();
   api("/api/history", {code: st.code, years: st.years}).then(function(d){ st.hist = d; render(); }).catch(function(e){ errorCard(e.message); });
+}
+function loadReferral(){
+  loading();
+  api("/api/referral").then(function(d){ st.ref = d.referral; render(); }).catch(function(e){ errorCard(e.message); });
 }
 
 function statusCard(d){
@@ -3031,14 +3127,28 @@ function renderProfile(){
   view.innerHTML = h;
 }
 
+function renderReferral(){
+  var r = st.ref, h = "";
+  h += '<div class="card hero"><span class="tag">Bonus</span><h2>5 ta do‘st = +1 oy Start</h2><div class="mute">Faqat server/baza orqali tasdiqlangan yangi foydalanuvchilar hisoblanadi. O‘z-o‘zini taklif qilish yoki yolg‘on ma’lumot o‘tmaydi.</div></div>';
+  h += '<div class="grid">'
+    + '<div class="stat"><span class="mute small">Tasdiqlangan</span><b>' + esc(r.verified) + ' / ' + esc(r.goal) + '</b></div>'
+    + '<div class="stat"><span class="mute small">Qolgan</span><b>' + esc(r.left) + ' ta</b></div>'
+    + '<div class="stat"><span class="mute small">Olingan bonus</span><b>' + esc(r.bonuses) + ' oy</b></div>'
+    + '<div class="stat"><span class="mute small">Tarif</span><b>Start</b></div></div>';
+  h += '<div class="card"><b>Sizning referal havolangiz</b><pre>' + esc(r.link) + '</pre>'
+    + '<button class="btn" data-copy="' + esc(r.link) + '">📋 Havolani nusxalash</button></div>';
+  view.innerHTML = h;
+}
+
 function render(){
   if (st.tab === "plans" && st.plans) { renderPlans(); }
   else if (st.tab === "history" && st.hist) { renderHistory(); }
+  else if (st.tab === "referral" && st.ref) { renderReferral(); }
   else if (st.tab === "profile" && st.plans) { renderProfile(); }
 }
 
 document.addEventListener("click", function(e){
-  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-close],[data-retry]");
+  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry]");
   if (!t) { return; }
   if (t.hasAttribute("data-tab")) { setTab(t.getAttribute("data-tab")); }
   else if (t.hasAttribute("data-buy")) {
@@ -3051,6 +3161,10 @@ document.addEventListener("click", function(e){
     t.disabled = true;
     api("/api/send_pdf", {code: st.code, years: st.years}).then(function(){ t.disabled = false; toast("PDF chatga yuborildi ✅"); }).catch(function(err){ t.disabled = false; toast(err.message); });
   }
+  else if (t.hasAttribute("data-copy")) {
+    var link = t.getAttribute("data-copy");
+    if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(link).then(function(){ toast("Havola nusxalandi ✅"); }).catch(function(){ toast(link); }); } else { toast(link); }
+  }
   else if (t.hasAttribute("data-close")) { if (tg && tg.close) { tg.close(); } }
   else if (t.hasAttribute("data-retry")) { setTab(st.tab); }
 });
@@ -3059,7 +3173,7 @@ if (!INIT) {
   view.innerHTML = '<div class="card"><b>Telegram ichida oching</b><p class="mute">Bu sahifa faqat Telegram bot ichida ishlaydi. Botda 💎 Obuna tugmasini bosing.</p></div>';
 } else {
   var want = new URLSearchParams(window.location.search).get("tab");
-  setTab(want === "history" || want === "profile" ? want : "plans");
+  setTab(want === "history" || want === "profile" || want === "referral" ? want : "plans");
 }
 })();
 </script>
@@ -3242,6 +3356,13 @@ async def api_send_pdf(request):
         log.exception("Mini ilova PDF yuborilmadi")
         return _api_json({"ok": False, "error": "PDF yuborib bo‘lmadi"}, 500)
     return _api_json({"ok": True})
+
+
+async def api_referral(request):
+    user = await _api_user(request)
+    if not user:
+        return _api_json({"ok": False, "error": "Telegram orqali oching"}, 401)
+    return _api_json({"ok": True, "referral": await referral_stats(int(user["id"]))})
 
 
 async def setup_menu_button():
@@ -3447,7 +3568,13 @@ def is_admin(message: Message) -> bool:
 
 @dp.message(CommandStart())
 async def cmd_start(message: Message):
-    await upsert_user(message.from_user.id, 1)
+    uid = message.from_user.id
+    await upsert_user(uid, 1)
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) == 2 and parts[1].startswith("ref_"):
+        raw_id = parts[1][4:]
+        if raw_id.isdigit():
+            await register_referral(uid, int(raw_id))
     await send_safe_html(message, START_TEXT, reply_markup=main_menu)
 
 
@@ -3989,6 +4116,7 @@ async def start_web() -> web.AppRunner:
     app.router.add_post("/api/subscribe", api_subscribe)
     app.router.add_post("/api/history", api_history)
     app.router.add_post("/api/send_pdf", api_send_pdf)
+    app.router.add_post("/api/referral", api_referral)
     runner = web.AppRunner(app)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", PORT).start()
