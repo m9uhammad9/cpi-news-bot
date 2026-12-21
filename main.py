@@ -2329,7 +2329,7 @@ def _history_pages(groups: list[tuple[str, str, list[dict]]], period: str, gener
     W = 827
     sub = f"Davr: oxirgi {period} · tayyorlandi: {generated} ({BOT_TZ_NAME})"
     footer = [
-        f"Real yozuvlar asosida. 1 pip = {PIP_SIZE:g} narx. Chiqdi — narx yetgan eng uzoq nuqta, Qaytdi — shu nuqtadan keyingi otkat narxi.",
+        f"Real yozuvlar asosida. 1 pip = {PIP_SIZE:g} narx. Harakat: Boshlang‘ich narx -> Cho‘qqi -> Otkat (qaytish nuqtasi).",
         "Avtomatik yozuvlarda hisob yangilikdan keyingi %d daqiqa bo‘yicha. Bu moliyaviy maslahat emas." % REACTION_MIN,
     ]
     title = "XAU/USD — yangiliklardan keyin narx harakati"
@@ -2351,18 +2351,20 @@ def _history_pages(groups: list[tuple[str, str, list[dict]]], period: str, gener
     pages = [_table_figure(title, sub, sum_cols, sum_rows, footer, width=W, row_h=30, min_height=1169)]
 
     det_cols = [
-        ("Sana", 24, "left", 11), ("Yangilik", 100, "left", 10), ("Narx (oldin)", 280, "right", 9),
-        ("Yo‘nalish", 330, "center", 4), ("Chiqdi", 410, "right", 9), ("Yurish (pip)", 515, "right", 8),
-        ("Qaytdi", 610, "right", 9), ("Otkat (pip)", 700, "right", 8), ("Otkat %", 795, "right", 6),
+        ("Sana", 24, "left", 11), ("Kod", 100, "left", 9), ("Kirish", 190, "right", 8),
+        ("Yo‘n", 230, "center", 4), ("Cho‘qqi", 305, "right", 8), ("Yurish", 380, "right", 7),
+        ("Otkatga", 465, "right", 8), ("Otkat", 540, "right", 7), ("Otkat %", 615, "right", 7),
+        ("Hisobot", 805, "right", 26),
     ]
     flat: list[dict] = []
     for code, label, rows in groups:
         flat.append({"kind": "section", "text": f"{label} — {len(rows)} ta yozuv"})
         for r in rows:
             peak, back = row_levels(r)
+            rep_txt = f"{r['price']:.2f}->{peak:.2f} (otkat {peak:.2f}->{back:.2f})"
             flat.append({"kind": "row", "cells": [r["event_date"], code, f"{r['price']:.2f}", r["direction"],
                                                  f"{peak:.2f}", f"{r['move_pts']:.0f}", f"{back:.2f}",
-                                                 f"{r['otkat_pts']:.0f}", pct(r)]})
+                                                 f"{r['otkat_pts']:.0f}", pct(r), rep_txt]})
     cap = 31
     chunks, cur = [], []
     for item in flat:
@@ -2412,6 +2414,8 @@ async def pdf_cb(callback: CallbackQuery):
     groups = []
     for c in codes:
         rows = await history_rows_since(c, 365 * int(yrs))
+        if not rows:
+            rows = await get_events(c, years_back=None, limit=500)
         if rows:
             groups.append((c, plain_label(c), rows))
     if not groups:
@@ -2550,16 +2554,23 @@ async def can_see_signals(uid: int) -> bool:
     return (not await paywall_on()) or uid in ADMIN_IDS or await is_subscribed(uid)
 
 
+async def broadcast_all_on() -> bool:
+    """True -> barcha obunachilarga signal boradi; False -> faqat faol obunachilarga (paywall qoidasiga ko'ra)."""
+    val = await get_setting("broadcast_all", "on")
+    return (val or "on").strip().lower() != "off"
+
+
 async def get_recipients(kind: str, seq: int = 0) -> list[int]:
-    """To'lov yoqilgan bo'lsa, signal xabarlari faqat faol obunachilarga va ularning tarif limitiga qarab boradi."""
+    """Admin menyusidagi 'Barchaga signal' sozlamasiga qarab oluvchilarni qaytaradi."""
     subs = await get_subscribers()
+    if await broadcast_all_on():
+        return subs
     if kind not in PAID_KINDS or not await paywall_on():
         return subs
     plans = await active_sub_plans()
     out = []
     for uid in subs:
-        plan = plans.get(uid)
-        if uid in ADMIN_IDS or (plan in PLANS and (seq <= 0 or seq <= PLANS[plan][3])):
+        if uid in ADMIN_IDS or plans.get(uid) in PLANS:
             out.append(uid)
     return out
 
@@ -2590,16 +2601,18 @@ REFERRAL_BONUS_PLAN = 1  # Start
 async def register_referral(referred_id: int, referrer_id: int) -> bool:
     if referrer_id <= 0 or referred_id == referrer_id:
         return False
+    now_s = utc_now().strftime(TS_FMT)
     async with aiosqlite.connect(DB_NAME) as db:
-        cur = await db.execute("SELECT 1 FROM users WHERE user_id = ?", (referrer_id,))
-        if not await cur.fetchone():
-            return False
+        await db.execute(
+            "INSERT OR IGNORE INTO users (user_id, subscribed, created_at) VALUES (?, 1, ?)",
+            (referrer_id, now_s[:16]),
+        )
         cur = await db.execute("SELECT 1 FROM referrals WHERE referred_id = ?", (referred_id,))
         if await cur.fetchone():
             return False
         await db.execute(
             "INSERT INTO referrals (referred_id, referrer_id, verified, reward_claimed, created_at) VALUES (?, ?, 1, 0, ?)",
-            (referred_id, referrer_id, utc_now().strftime(TS_FMT)),
+            (referred_id, referrer_id, now_s),
         )
         await db.commit()
     await maybe_grant_referral_bonus(referrer_id)
@@ -2957,6 +2970,69 @@ async def cmd_subs(message: Message):
     for n in PLANS:
         lines.append(f"• {PLANS[n][0]} narxi: {html.escape(await plan_price(n))}")
     await send_safe_html(message, "\n".join(lines))
+
+
+async def admin_menu_text() -> str:
+    all_on = await broadcast_all_on()
+    mode = await signal_mode()
+    pw = await paywall_on()
+    subs_n = len(await get_subscribers())
+    active_n = len(await active_sub_plans())
+    return (
+        "🛠 <b>Admin menyusi</b>\n\n"
+        f"• Barchaga signal: <b>{'🟢 YONIQ' if all_on else '🔴 O‘CHIQ'}</b>\n"
+        f"• Signal rejimi: <b>{'🟢 JONLI' if mode == 'live' else '🧪 SINOV'}</b>\n"
+        f"• Obuna filtri (paywall): <b>{'🔒 YONIQ' if pw else '🔓 O‘CHIQ'}</b>\n"
+        f"• Jami obunachi: <b>{subs_n}</b> | Faol tarif: <b>{active_n}</b>"
+    )
+
+
+async def admin_menu_kb() -> InlineKeyboardMarkup:
+    all_on = await broadcast_all_on()
+    mode = await signal_mode()
+    pw = await paywall_on()
+    all_btn = "🔴 Barchaga signalni o‘chirish" if all_on else "🟢 Barchaga signalni yoqish"
+    mode_btn = "🧪 Sinov rejimiga o‘tish" if mode == "live" else "🟢 Jonli rejimga o‘tish"
+    pw_btn = "🔓 Obuna filtrini o‘chirish" if pw else "🔒 Obuna filtrini yoqish"
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=all_btn, callback_data="adm:toggle_all")],
+            [InlineKeyboardButton(text=mode_btn, callback_data="adm:toggle_mode")],
+            [InlineKeyboardButton(text=pw_btn, callback_data="adm:toggle_paywall")],
+            [InlineKeyboardButton(text="🔄 Yangilash", callback_data="adm:refresh")],
+        ]
+    )
+
+
+@dp.message(Command("admin"))
+async def cmd_admin(message: Message):
+    if not await _admin_only(message):
+        return
+    await send_safe_html(message, await admin_menu_text(), reply_markup=await admin_menu_kb())
+
+
+@dp.callback_query(F.data.startswith("adm:"))
+async def admin_menu_cb(callback: CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer("Faqat admin.", show_alert=True)
+        return
+    action = callback.data.split(":", 1)[1]
+    if action == "toggle_all":
+        new_val = "off" if await broadcast_all_on() else "on"
+        await set_setting("broadcast_all", new_val)
+        await callback.answer("Barchaga signal O‘CHIRILDI" if new_val == "off" else "Barchaga signal YOQILDI")
+    elif action == "toggle_mode":
+        new_val = "paper" if await signal_mode() == "live" else "live"
+        await set_setting("mode", new_val)
+        await callback.answer("Sinov rejimi yoqildi" if new_val == "paper" else "Jonli rejim yoqildi")
+    elif action == "toggle_paywall":
+        new_val = "off" if await paywall_on() else "on"
+        await set_setting("paywall", new_val)
+        await callback.answer("Obuna filtri O‘CHIRILDI" if new_val == "off" else "Obuna filtri YOQILDI")
+    else:
+        await callback.answer("Yangilandi")
+    if callback.message:
+        await edit_or_send(callback.message, await admin_menu_text(), await admin_menu_kb())
 
 
 # --------------------------------------------------------------------------
@@ -3340,6 +3416,8 @@ async def api_send_pdf(request):
     groups = []
     for c in ([k for k, _ in NEWS_TYPES] if code == "all" else [code]):
         rows = await history_rows_since(c, 365 * years)
+        if not rows:
+            rows = await get_events(c, years_back=None, limit=500)
         if rows:
             groups.append((c, plain_label(c), rows))
     if not groups:
@@ -3530,6 +3608,7 @@ PUBLIC_COMMANDS = [
     BotCommand(command="mysub", description="Obuna holatim"),
 ]
 ADMIN_COMMANDS = PUBLIC_COMMANDS + [
+    BotCommand(command="admin", description="Admin menyusi (barchaga signal va rejimlarni boshqarish)"),
     BotCommand(command="signal", description="Yangi gold signal yuborish"),
     BotCommand(command="open", description="Ochiq signallar va natija kiritish"),
     BotCommand(command="result", description="Signal natijasini kiritish"),
@@ -3571,10 +3650,12 @@ async def cmd_start(message: Message):
     uid = message.from_user.id
     await upsert_user(uid, 1)
     parts = (message.text or "").split(maxsplit=1)
-    if len(parts) == 2 and parts[1].startswith("ref_"):
-        raw_id = parts[1][4:]
-        if raw_id.isdigit():
-            await register_referral(uid, int(raw_id))
+    if len(parts) == 2:
+        payload = parts[1].strip()
+        if payload.lower().startswith("ref_"):
+            raw_id = payload[4:]
+            if raw_id.isdigit():
+                await register_referral(uid, int(raw_id))
     await send_safe_html(message, START_TEXT, reply_markup=main_menu)
 
 
