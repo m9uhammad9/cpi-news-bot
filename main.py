@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import hmac
 import html
 import io
@@ -18,6 +19,8 @@ from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
 from aiogram.filters import Command, CommandStart
 from aiogram.types import (
     BufferedInputFile,
+    MenuButtonWebApp,
+    WebAppInfo,
     BotCommand,
     BotCommandScopeChat,
     Message,
@@ -85,6 +88,12 @@ TP_PIPS = (100, 150, 200)     # TP1 / TP2 / TP3 (pip)
 ZONE_PIPS = 3                 # kirish zonasi kengligi (pip)
 TWELVEDATA_API_KEY = os.getenv("TWELVEDATA_API_KEY", "").strip()   # bepul narx manbai (twelvedata.com)
 PRICE_SYMBOL = os.getenv("PRICE_SYMBOL", "XAU/USD").strip()
+PAY_DETAILS_ENV = os.getenv("PAY_DETAILS", "").strip()      # to'lov rekvizitlari (karta raqami va h.k.) Railway Variables'da
+_pub = os.getenv("PUBLIC_URL", "").strip().rstrip("/")
+if not _pub and os.getenv("RAILWAY_PUBLIC_DOMAIN", "").strip():
+    _pub = "https://" + os.getenv("RAILWAY_PUBLIC_DOMAIN", "").strip()
+PUBLIC_URL = _pub
+WEBAPP_URL = f"{PUBLIC_URL}/app" if PUBLIC_URL.startswith("https://") else ""   # Telegram mini ilova manzili
 
 NEWS_TYPES = [
     ("CPI", "📊 CPI (Infilyatsiya)"),
@@ -1846,7 +1855,8 @@ async def cmd_status(message: Message):
         f"• Narx manbai: {'Twelve Data' if TWELVEDATA_API_KEY else 'TradingView webhook'}\n"
         f"• Narx oqimi: {feed}\n"
         f"• Bugungi avto-signallar: {len(todays)}/{MAX_SIGNALS_PER_DAY}\n"
-        f"• Rejalashtirilgan yangiliklar: {upcoming}\n" + await engine_diagnosis(),
+        f"• Rejalashtirilgan yangiliklar: {upcoming}\n"
+        f"• Mini ilova: {WEBAPP_URL or 'yo‘q (PUBLIC_URL qo‘shing)'}\n" + await engine_diagnosis(),
     )
 
 
@@ -2588,15 +2598,17 @@ async def plans_text(uid: int) -> str:
     lines += ["", "📰 News signallar hamma tarifda bor.", "", await sub_status_line(uid)]
     if not await paywall_on():
         lines.append("ℹ️ Hozircha signallar hamma uchun ochiq.")
+    if WEBAPP_URL:
+        lines.append("🌐 Qulayroq: mini ilovani oching (tariflar, to‘lov, tarix).")
     return "\n".join(lines)
 
 
 def plans_kb() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text=f"{PLAN_ICON[n]} {PLANS[n][0]}", callback_data=f"sub:buy:{n}") for n in PLANS],
-        ]
-    )
+    rows = []
+    if WEBAPP_URL:
+        rows.append([InlineKeyboardButton(text="🌐 Mini ilovada ochish", web_app=WebAppInfo(url=WEBAPP_URL + "?tab=plans"))])
+    rows.append([InlineKeyboardButton(text=f"{PLAN_ICON[n]} {PLANS[n][0]}", callback_data=f"sub:buy:{n}") for n in PLANS])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def pay_kb(pid: int) -> InlineKeyboardMarkup:
@@ -2639,7 +2651,7 @@ async def sub_buy(callback: CallbackQuery):
             (uid, n, utc_now().strftime(TS_FMT)),
         )
         await db.commit()
-    info = (await get_setting("pay_info")) or "To‘lov rekvizitlari hali kiritilmagan. Admin bilan bog‘laning."
+    info = await pay_info_text()
     name, days, _p, cap = PLANS[n]
     await send_safe_html(
         callback.message,
@@ -2858,6 +2870,393 @@ async def cmd_subs(message: Message):
 
 
 # --------------------------------------------------------------------------
+# Mini ilova (obuna va tarix)
+# --------------------------------------------------------------------------
+# Telegram Mini App: obuna va yangiliklar tarixi (Telegram ichida ochiladigan sayt)
+MINIAPP_HTML = r'''<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>XAU/USD Signal</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:#0a0a0c;--card:#141519;--line:#24262d;--text:#f3f4f6;--mute:#8b909c;--green:#34d27b;--red:#f0605d;--gold:#f5c542}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+button{font-family:inherit}
+html,body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+body{padding-bottom:calc(84px + env(safe-area-inset-bottom))}
+header{padding:20px 18px 4px}
+h1{margin:0;font-size:27px;letter-spacing:-.3px}
+h2{margin:6px 0 4px;font-size:22px}
+.mute{color:var(--mute)}
+.small{font-size:13px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:22px;padding:16px;margin:12px 14px}
+.hero{background:linear-gradient(160deg,#1b1c22 0%,#0f1014 60%);position:relative;overflow:hidden}
+.hero:after{content:"";position:absolute;right:-40px;top:-40px;width:150px;height:150px;border-radius:50%;background:radial-gradient(circle,rgba(245,197,66,.25),transparent 70%)}
+.tag{display:inline-block;background:#e9eaee;color:#111;font-weight:600;font-size:12px;border-radius:999px;padding:4px 10px}
+.ok{border-color:#1f5a3a;background:#0f1d15}
+.row{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+.pn{font-size:20px;font-weight:700}
+.price{font-size:24px;font-weight:700;color:var(--gold);white-space:nowrap}
+ul{margin:12px 0 0;padding-left:18px;color:#cfd2da}
+li{margin:3px 0}
+.btn{width:100%;margin-top:14px;padding:14px;border-radius:16px;border:0;background:#fff;color:#000;font-weight:700;font-size:16px}
+.btn.ghost{background:transparent;border:1px solid var(--line);color:var(--text)}
+pre{white-space:pre-wrap;word-break:break-word;background:#0c0d10;border:1px solid var(--line);border-radius:14px;padding:12px;margin:10px 0;font:14px/1.4 ui-monospace,Menlo,Consolas,monospace}
+.chips{display:flex;gap:8px;overflow-x:auto;padding:8px 14px 2px;scrollbar-width:none}
+.chips::-webkit-scrollbar{display:none}
+.chip{flex:none;padding:8px 14px;border-radius:999px;background:var(--card);border:1px solid var(--line);color:var(--mute);font:inherit;font-size:14px}
+.chip.on{background:#fff;color:#000;border-color:#fff;font-weight:600}
+.seg{display:flex;gap:8px;padding:8px 14px 0}
+.seg .chip{flex:1;text-align:center}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:10px 14px 0}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:12px}
+.stat b{display:block;font-size:21px;margin-top:2px}
+.r1{display:flex;justify-content:space-between;gap:8px}
+.up{color:var(--green);font-weight:700}
+.dn{color:var(--red);font-weight:700}
+.item{padding:12px 14px;margin:8px 14px}
+nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:rgba(13,14,17,.94);border-top:1px solid var(--line);padding:8px 6px calc(8px + env(safe-area-inset-bottom));backdrop-filter:blur(12px)}
+nav button{flex:1;background:none;border:0;color:var(--mute);font:inherit;font-size:11px;display:flex;flex-direction:column;align-items:center;gap:3px;padding:4px}
+nav button.on{color:var(--text)}
+nav .ico{font-size:22px}
+</style>
+</head>
+<body>
+<header><h1>XAU/USD Signal</h1><div class="mute" id="subtitle">Obuna va yangiliklar tarixi</div></header>
+<main id="view"></main>
+<nav>
+  <button data-tab="plans" class="on"><span class="ico">💎</span>Obuna</button>
+  <button data-tab="history"><span class="ico">📜</span>Tarix</button>
+  <button data-tab="profile"><span class="ico">👤</span>Profil</button>
+</nav>
+<script>
+(function(){
+"use strict";
+var tg = window.Telegram && window.Telegram.WebApp;
+if (tg) { try { tg.ready(); tg.expand(); tg.setHeaderColor("#0a0a0c"); tg.setBackgroundColor("#0a0a0c"); } catch(e) {} }
+var INIT = tg ? (tg.initData || "") : "";
+var view = document.getElementById("view");
+var NEWS = [["all","Hammasi"],["CPI","CPI"],["NFP","NFP"],["FOMC","FOMC"],["PPI","PPI"],["CORE_CPI","Core CPI"],["GDP","GDP"]];
+var st = {tab:"plans", code:"all", years:1, plans:null, hist:null, pay:null, err:null};
+
+function esc(s){ return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
+function toast(m){ if (tg && tg.showAlert) { tg.showAlert(m); } else { alert(m); } }
+
+function api(path, body){
+  return fetch(path, {method:"POST", headers:{"Content-Type":"application/json","X-Init-Data":INIT}, body:JSON.stringify(body || {})})
+    .then(function(r){ return r.json().catch(function(){ return {}; }).then(function(j){
+      if (!r.ok || j.ok === false) { throw new Error(j.error || ("Xato " + r.status)); }
+      return j;
+    }); });
+}
+
+function setTab(t){
+  st.tab = t; st.err = null;
+  Array.prototype.forEach.call(document.querySelectorAll("nav button"), function(b){ b.classList.toggle("on", b.getAttribute("data-tab") === t); });
+  document.getElementById("subtitle").textContent = t === "plans" ? "Signal obunasi" : (t === "history" ? "Yangiliklardan keyin narx harakati" : "Mening obunam");
+  if (t === "history") { loadHistory(); } else { loadPlans(); }
+  window.scrollTo(0, 0);
+}
+
+function loading(){ view.innerHTML = '<div class="card mute">Yuklanmoqda…</div>'; }
+function errorCard(msg, retry){ view.innerHTML = '<div class="card"><b>Xatolik</b><p class="mute">' + esc(msg) + '</p><button class="btn ghost" data-retry="1">Qayta urinish</button></div>'; }
+
+function loadPlans(){
+  loading();
+  api("/api/plans").then(function(d){ st.plans = d; render(); }).catch(function(e){ errorCard(e.message); });
+}
+function loadHistory(){
+  loading();
+  api("/api/history", {code: st.code, years: st.years}).then(function(d){ st.hist = d; render(); }).catch(function(e){ errorCard(e.message); });
+}
+
+function statusCard(d){
+  if (d.status.active) {
+    return '<div class="card ok">✅ Faol obuna: <b>' + esc(d.status.plan) + '</b><br><span class="mute">' + esc(d.status.expires) + ' gacha · ' + esc(d.status.days_left) + ' kun qoldi</span></div>';
+  }
+  return '<div class="card"><span class="mute">Hozircha faol obunangiz yo‘q.</span></div>';
+}
+
+function renderPlans(){
+  var d = st.plans, h = "";
+  h += '<div class="card hero"><span class="tag">Signal obunasi</span><h2>Avtomatik signallar</h2><div class="mute">Kirish zonasi, SL va TP, kirishdan oldingi ogohlantirish, news signal va natija xabarlari: hammasi shu bot ichida.</div></div>';
+  h += statusCard(d);
+  d.plans.forEach(function(p){
+    h += '<div class="card"><div class="row"><div><div class="pn">' + esc(p.icon) + ' ' + esc(p.name) + '</div><div class="mute">' + esc(Math.round(p.days / 30)) + ' oy · kuniga ' + esc(p.cap) + ' tagacha signal</div></div><div class="price">' + esc(p.price) + '</div></div>'
+      + '<ul><li>Avtomatik BUY/SELL signallar</li><li>Kirish zonasi, SL, TP1 / TP2 / TP3</li><li>News signal hamma tarifda</li></ul>'
+      + '<button class="btn" data-buy="' + esc(p.id) + '">Obuna bo‘lish</button></div>';
+  });
+  if (!d.paywall) { h += '<div class="card mute small">Hozircha signallar hamma uchun ochiq.</div>'; }
+  if (st.pay) {
+    h += '<div class="card" id="paybox"><b>💳 To‘lov: ' + esc(st.pay.plan) + ' (' + esc(st.pay.price) + ')</b><pre>' + esc(st.pay.pay_info) + '</pre>'
+      + '<div class="mute small">To‘lovdan keyin <b>chek skrinshotini botga rasm qilib yuboring</b>. Admin tasdiqlagach obuna faollashadi.</div>'
+      + '<button class="btn" data-close="1">Botga qaytish</button></div>';
+  }
+  view.innerHTML = h;
+  if (st.pay) { var pb = document.getElementById("paybox"); if (pb && pb.scrollIntoView) { pb.scrollIntoView({behavior:"smooth", block:"center"}); } }
+}
+
+function renderHistory(){
+  var d = st.hist, h = "", i;
+  h += '<div class="chips">';
+  NEWS.forEach(function(n){ h += '<button class="chip' + (st.code === n[0] ? ' on' : '') + '" data-code="' + esc(n[0]) + '">' + esc(n[1]) + '</button>'; });
+  h += '</div><div class="seg"><button class="chip' + (st.years === 1 ? ' on' : '') + '" data-years="1">1 yil</button><button class="chip' + (st.years === 5 ? ' on' : '') + '" data-years="5">5 yil</button></div>';
+  if (!d.rows.length) {
+    h += '<div class="card"><b>Hozircha real yozuv yo‘q</b><p class="mute">Bot har bir muhim USD yangiligidan keyin narx harakatini (yurish va otkat, pip) avtomatik yozib boradi. Raqamlar to‘qib chiqarilmaydi: faqat haqiqiy yozuvlar ko‘rsatiladi.</p></div>';
+    view.innerHTML = h; return;
+  }
+  var s = d.summary;
+  h += '<div class="grid">'
+    + '<div class="stat"><span class="mute small">Yozuvlar</span><b>' + esc(s.n) + '</b></div>'
+    + '<div class="stat"><span class="mute small">O‘rtacha yurish</span><b>' + esc(s.avg_move) + ' pip</b></div>'
+    + '<div class="stat"><span class="mute small">O‘rtacha otkat</span><b>' + esc(s.avg_otkat) + ' pip</b></div>'
+    + '<div class="stat"><span class="mute small">Yo‘nalish ▲ / ▼</span><b>' + esc(s.up) + ' / ' + esc(s.dn) + '</b></div></div>';
+  h += '<div class="card" style="margin-top:12px"><button class="btn" style="margin-top:0" data-pdf="1">📄 PDF ni chatga yuborish</button></div>';
+  var rows = d.rows.slice(0, 100);
+  for (i = 0; i < rows.length; i++) {
+    var r = rows[i];
+    h += '<div class="card item"><div class="r1"><span>' + esc(r.date) + ' · <b>' + esc(r.label) + '</b></span><span class="' + (r.dir === "▲" ? "up" : "dn") + '">' + esc(r.dir) + ' ' + esc(r.move) + ' pip</span></div>'
+      + '<div class="mute small">' + esc(r.price) + ' → ' + esc(r.peak) + ' → ' + esc(r.back) + ' · otkat ' + esc(r.otkat) + ' pip (' + esc(r.pct) + ')</div></div>';
+  }
+  if (d.rows.length > 100) { h += '<div class="mute small" style="padding:6px 20px">Yana ' + esc(d.rows.length - 100) + ' ta yozuv PDF da.</div>'; }
+  view.innerHTML = h;
+}
+
+function renderProfile(){
+  var d = st.plans, h = statusCard(d);
+  h += '<div class="card"><b>Qanday ishlaydi</b><ul><li>Tarifni tanlang va to‘lovni amalga oshiring.</li><li>Chek skrinshotini botga yuboring.</li><li>Admin tasdiqlagach signallar avtomatik keladi.</li></ul></div>';
+  h += '<div class="card"><button class="btn" style="margin-top:0" data-close="1">Botga qaytish</button></div>';
+  view.innerHTML = h;
+}
+
+function render(){
+  if (st.tab === "plans" && st.plans) { renderPlans(); }
+  else if (st.tab === "history" && st.hist) { renderHistory(); }
+  else if (st.tab === "profile" && st.plans) { renderProfile(); }
+}
+
+document.addEventListener("click", function(e){
+  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-close],[data-retry]");
+  if (!t) { return; }
+  if (t.hasAttribute("data-tab")) { setTab(t.getAttribute("data-tab")); }
+  else if (t.hasAttribute("data-buy")) {
+    t.disabled = true;
+    api("/api/subscribe", {plan: parseInt(t.getAttribute("data-buy"), 10)}).then(function(r){ st.pay = r; renderPlans(); }).catch(function(err){ t.disabled = false; toast(err.message); });
+  }
+  else if (t.hasAttribute("data-code")) { st.code = t.getAttribute("data-code"); loadHistory(); }
+  else if (t.hasAttribute("data-years")) { st.years = parseInt(t.getAttribute("data-years"), 10); loadHistory(); }
+  else if (t.hasAttribute("data-pdf")) {
+    t.disabled = true;
+    api("/api/send_pdf", {code: st.code, years: st.years}).then(function(){ t.disabled = false; toast("PDF chatga yuborildi ✅"); }).catch(function(err){ t.disabled = false; toast(err.message); });
+  }
+  else if (t.hasAttribute("data-close")) { if (tg && tg.close) { tg.close(); } }
+  else if (t.hasAttribute("data-retry")) { setTab(st.tab); }
+});
+
+if (!INIT) {
+  view.innerHTML = '<div class="card"><b>Telegram ichida oching</b><p class="mute">Bu sahifa faqat Telegram bot ichida ishlaydi. Botda 💎 Obuna tugmasini bosing.</p></div>';
+} else {
+  var want = new URLSearchParams(window.location.search).get("tab");
+  setTab(want === "history" || want === "profile" ? want : "plans");
+}
+})();
+</script>
+</body>
+</html>
+'''
+
+
+async def pay_info_text() -> str:
+    return (
+        (await get_setting("pay_info"))
+        or PAY_DETAILS_ENV
+        or "To‘lov rekvizitlari hali kiritilmagan. Admin bilan bog‘laning."
+    )
+
+
+def validate_init_data(init_data: str, token: str, max_age: int = 86400) -> dict | None:
+    """Telegram WebApp initData imzosini tekshiradi (HMAC-SHA256). To'g'ri bo'lsa foydalanuvchi ma'lumotini qaytaradi."""
+    from urllib.parse import parse_qsl
+
+    try:
+        data = dict(parse_qsl(init_data, keep_blank_values=True))
+    except Exception:
+        return None
+    given = data.pop("hash", None)
+    if not given:
+        return None
+    check = "\n".join(f"{k}={v}" for k, v in sorted(data.items()))
+    secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
+    calc = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(calc, given):
+        return None
+    try:
+        if time.time() - int(data.get("auth_date", "0")) > max_age:
+            return None
+        user = json.loads(data.get("user", "{}"))
+    except (ValueError, TypeError):
+        return None
+    return user if isinstance(user, dict) and "id" in user else None
+
+
+def _api_json(data: dict, status: int = 200):
+    return web.json_response(data, status=status)
+
+
+async def _api_user(request) -> dict | None:
+    init = request.headers.get("X-Init-Data", "")
+    return validate_init_data(init, BOT_TOKEN) if init else None
+
+
+async def _api_body(request) -> dict:
+    try:
+        b = await request.json()
+        return b if isinstance(b, dict) else {}
+    except Exception:
+        return {}
+
+
+async def miniapp_page(request):
+    return web.Response(text=MINIAPP_HTML, content_type="text/html", headers={"Cache-Control": "no-store"})
+
+
+async def api_plans(request):
+    user = await _api_user(request)
+    if not user:
+        return _api_json({"ok": False, "error": "Telegram orqali oching"}, 401)
+    uid = int(user["id"])
+    plans = [
+        {"id": n, "name": name, "days": days, "price": await plan_price(n), "cap": cap, "icon": PLAN_ICON[n]}
+        for n, (name, days, _p, cap) in PLANS.items()
+    ]
+    status = {"active": False, "plan": None, "expires": None, "days_left": None}
+    sub = await get_sub(uid)
+    if sub and _parse_ts(sub["expires_at"]) > utc_now():
+        left = (_parse_ts(sub["expires_at"]) - utc_now()).total_seconds() / 86400
+        status = {"active": True, "plan": PLANS[sub["plan"]][0], "expires": _fmt_exp(sub["expires_at"]), "days_left": max(int(left + 0.999), 0)}
+    return _api_json({"ok": True, "paywall": await paywall_on(), "plans": plans, "status": status})
+
+
+async def api_subscribe(request):
+    user = await _api_user(request)
+    if not user:
+        return _api_json({"ok": False, "error": "Telegram orqali oching"}, 401)
+    body = await _api_body(request)
+    try:
+        n = int(body.get("plan"))
+    except (TypeError, ValueError):
+        n = 0
+    if n not in PLANS:
+        return _api_json({"ok": False, "error": "Noto‘g‘ri tarif"}, 400)
+    uid = int(user["id"])
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute("DELETE FROM payments WHERE user_id = ? AND status = 'wait'", (uid,))
+        await db.execute(
+            "INSERT INTO payments (user_id, plan, status, created_at) VALUES (?, ?, 'wait', ?)",
+            (uid, n, utc_now().strftime(TS_FMT)),
+        )
+        await db.commit()
+    return _api_json({"ok": True, "plan": PLANS[n][0], "price": await plan_price(n), "pay_info": await pay_info_text()})
+
+
+async def _history_payload(code: str, years: int) -> list[dict]:
+    codes = [c for c, _ in NEWS_TYPES] if code == "all" else [code]
+    out = []
+    for c in codes:
+        for r in await history_rows_since(c, 365 * years):
+            peak, back = row_levels(r)
+            out.append(
+                {
+                    "date": r["event_date"], "code": c, "label": plain_label(c), "price": f"{r['price']:.2f}",
+                    "dir": r["direction"], "peak": f"{peak:.2f}", "back": f"{back:.2f}",
+                    "move": f"{r['move_pts']:.0f}", "otkat": f"{r['otkat_pts']:.0f}",
+                    "pct": f"{r['otkat_pts'] / r['move_pts'] * 100:.0f}%" if r["move_pts"] > 0 else "–",
+                    "_move": r["move_pts"], "_otkat": r["otkat_pts"],
+                }
+            )
+    out.sort(key=lambda x: x["date"], reverse=True)
+    return out[:300]
+
+
+def _parse_hist_args(body: dict) -> tuple[str, int] | None:
+    code = str(body.get("code", "all"))
+    code = "all" if code.lower() == "all" else code.upper()
+    try:
+        years = int(body.get("years", 1))
+    except (TypeError, ValueError):
+        return None
+    if (code != "all" and code not in VALID_CODES) or years not in (1, 5):
+        return None
+    return code, years
+
+
+async def api_history(request):
+    user = await _api_user(request)
+    if not user:
+        return _api_json({"ok": False, "error": "Telegram orqali oching"}, 401)
+    args = _parse_hist_args(await _api_body(request))
+    if not args:
+        return _api_json({"ok": False, "error": "Noto‘g‘ri so‘rov"}, 400)
+    rows = await _history_payload(*args)
+    n = len(rows)
+    am = sum(r["_move"] for r in rows) / n if n else 0.0
+    ao = sum(r["_otkat"] for r in rows) / n if n else 0.0
+    up = sum(1 for r in rows if r["dir"] == "▲")
+    for r in rows:
+        r.pop("_move"), r.pop("_otkat")
+    return _api_json(
+        {"ok": True, "rows": rows, "summary": {"n": n, "avg_move": f"{am:.0f}", "avg_otkat": f"{ao:.0f}", "up": up, "dn": n - up}}
+    )
+
+
+async def api_send_pdf(request):
+    user = await _api_user(request)
+    if not user:
+        return _api_json({"ok": False, "error": "Telegram orqali oching"}, 401)
+    args = _parse_hist_args(await _api_body(request))
+    if not args:
+        return _api_json({"ok": False, "error": "Noto‘g‘ri so‘rov"}, 400)
+    code, years = args
+    uid = int(user["id"])
+    wait_s = render_cooldown(uid)
+    if wait_s:
+        return _api_json({"ok": False, "error": f"{wait_s} soniyadan keyin qayta urinib ko‘ring"}, 429)
+    groups = []
+    for c in ([k for k, _ in NEWS_TYPES] if code == "all" else [code]):
+        rows = await history_rows_since(c, 365 * years)
+        if rows:
+            groups.append((c, plain_label(c), rows))
+    if not groups:
+        return _api_json({"ok": False, "error": "Hozircha real yozuv yo‘q"}, 404)
+    try:
+        async with _render_lock:
+            pdf = await asyncio.to_thread(render_history_pdf, groups, f"{years} yil", local_now().strftime("%d.%m.%Y %H:%M"))
+        total = sum(len(r) for _, _, r in groups)
+        await bot.send_document(
+            uid, BufferedInputFile(pdf, filename=f"yangiliklar_tarixi_{code.lower()}_{years}yil.pdf"),
+            caption=f"📄 Yangiliklar tarixi · {years} yil · {total} ta real yozuv",
+        )
+    except Exception:
+        log.exception("Mini ilova PDF yuborilmadi")
+        return _api_json({"ok": False, "error": "PDF yuborib bo‘lmadi"}, 500)
+    return _api_json({"ok": True})
+
+
+async def setup_menu_button():
+    """Chatdagi pastki chap tugma mini ilovani ochadi (🌐 Ilova)."""
+    if not WEBAPP_URL:
+        return
+    try:
+        await bot.set_chat_menu_button(
+            menu_button=MenuButtonWebApp(text="🌐 Ilova", web_app=WebAppInfo(url=WEBAPP_URL))
+        )
+    except Exception:
+        log.exception("Mini ilova tugmasi o'rnatilmadi")
+
+
+# --------------------------------------------------------------------------
 # Savol-javob (AI)
 # --------------------------------------------------------------------------
 def cooldown_left(user_id: int, seconds: int = 10) -> int:
@@ -2943,6 +3342,8 @@ def news_label(code: str) -> str:
 def news_list_kb() -> InlineKeyboardMarkup:
     btns = [InlineKeyboardButton(text=label, callback_data=f"nw:{code}") for code, label in NEWS_TYPES]
     rows = [btns[i : i + 2] for i in range(0, len(btns), 2)]
+    if WEBAPP_URL:
+        rows.append([InlineKeyboardButton(text="🌐 Jadval va PDF (mini ilova)", web_app=WebAppInfo(url=WEBAPP_URL + "?tab=history"))])
     rows.append(
         [
             InlineKeyboardButton(text="📄 Hammasi PDF (1 yil)", callback_data="pdf:all:1"),
@@ -3581,6 +3982,11 @@ async def start_web() -> web.AppRunner:
     app = web.Application()
     app.router.add_get("/health", health_check)
     app.router.add_post("/webhook/tv", tv_webhook)
+    app.router.add_get("/app", miniapp_page)
+    app.router.add_post("/api/plans", api_plans)
+    app.router.add_post("/api/subscribe", api_subscribe)
+    app.router.add_post("/api/history", api_history)
+    app.router.add_post("/api/send_pdf", api_send_pdf)
     runner = web.AppRunner(app)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", PORT).start()
@@ -3591,6 +3997,7 @@ async def main():
     await init_db()
     await load_bars()
     await setup_commands()
+    await setup_menu_button()
     runner = await start_web()
     _spawn(daily_report_loop())
     if not ADMIN_IDS:
