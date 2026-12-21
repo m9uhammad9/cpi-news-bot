@@ -868,7 +868,9 @@ async def render_gold_signal(sig: dict) -> str:
     if sig.get("reason"):
         lines.append(f"💡 {html.escape(sig['reason'])}")
     lines.append("⚠️ Risk o‘zingizda: SL ni doim qo‘ying.")
-    return "\n".join(lines)
+    strat = STRATEGY_LABEL.get(sig.get("strategy") or "MANUAL", "")
+    if strat:
+        lines.append(f"🧠 {strat}")
     if sig.get("zone_lo") is not None and sig.get("zone_hi") is not None:
         lines.append(f"🎯 Kirish zonasi: <code>{sig['zone_lo']:.2f} – {sig['zone_hi']:.2f}</code>")
     lines.append(f"🛑 SL: <code>{sig['sl']:.2f}</code> (-{pips_between(sig['sl'], e):.0f} pip)")
@@ -877,30 +879,15 @@ async def render_gold_signal(sig: dict) -> str:
             lines.append(f"🎯 TP{n}: <code>{sig[k]:.2f}</code> (+{pips_between(sig[k], e):.0f} pip)")
     if sig.get("reason"):
         lines.append(f"💡 {html.escape(sig['reason'])}")
-    lines.append("⚠️ Risk o‘zingizda: SL ni doim qo‘ying.")
-    return "\n".join(lines)
-    ]
-    strat = STRATEGY_LABEL.get(sig.get("strategy") or "MANUAL", "")
-    if strat:
-        lines.append(f"🧠 {strat}")
-    lines += ["", f"📍 <b>{side}</b> <code>{e:.2f}</code>"]
-    if sig.get("zone_lo") is not None and sig.get("zone_hi") is not None:
-        lines.append(f"🎯 Kirish zonasi: <code>{sig['zone_lo']:.2f} – {sig['zone_hi']:.2f}</code>")
-    lines.append(f"🛑 SL: <code>{sig['sl']:.2f}</code> (-{pips_between(sig['sl'], e):.0f} pip)")
-    for n, key in ((1, "tp1"), (2, "tp2"), (3, "tp3")):
-        if sig.get(key):
-            lines.append(f"🎯 TP{n}: <code>{sig[key]:.2f}</code> (+{pips_between(sig[key], e):.0f} pip)")
-    if sig.get("reason"):
-        lines.append(f"💡 {html.escape(sig['reason'])}")
     if sig.get("note"):
         lines.append(f"📝 {html.escape(sig['note'])}")
-    if sig["status"] != "OPEN":
+    if sig.get("status") and sig["status"] != "OPEN":
         pips = f" ({sig['result_pips']:+.0f} pip)" if sig.get("result_pips") is not None else ""
         when = f", {fmt_local_dt(sig['closed_at'])}" if sig.get("closed_at") else ""
-        lines += ["", f"Natija: <b>{GOLD_STATUS_LABEL[sig['status']]}</b>{pips}{when}"]
+        status_label = GOLD_STATUS_LABEL.get(sig["status"], sig["status"])
+        lines += ["", f"Natija: <b>{status_label}</b>{pips}{when}"]
     lines += ["", "⚠️ Bu moliyaviy maslahat emas. Risk o‘zingizda: SL ni doim qo‘ying."]
     return "\n".join(lines)
-
 
 def render_result_update(sig: dict) -> str:
     pips = f" ({sig['result_pips']:+.0f} pip)" if sig.get("result_pips") is not None else ""
