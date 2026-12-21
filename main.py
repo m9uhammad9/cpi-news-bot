@@ -4012,6 +4012,7 @@ async def cmd_signal(message: Message):
         reply_markup=result_kb(sig["id"], bool(sig.get("tp3"))),
     )
 
+
 @dp.message(Command("open"))
 async def cmd_open(message: Message):
     if not is_admin(message):
