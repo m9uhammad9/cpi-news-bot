@@ -829,14 +829,56 @@ async def gold_signals_for_day(day: date, paper: int | None = 0) -> list[dict]:
 def _time_line() -> str:
     return f"🕒 <b>{local_now().strftime('%H:%M')}</b> ({html.escape(BOT_TZ_NAME)})"
 
+async def day_seq_for_signal(sig: dict) -> int:
+    created_at = sig.get("created_at")
+    if not created_at:
+        return int(sig.get("id") or 1)
+    day_key = fmt_local_dt(created_at).split(" ")[0]
+    async with aiosqlite.connect(DB_NAME) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT id, created_at FROM gold_signals ORDER BY id ASC"
+        ) as cur:
+            rows = await cur.fetchall()
+    seq = 0
+    for r in rows:
+        r_day = fmt_local_dt(r["created_at"]).split(" ")[0] if r["created_at"] else ""
+        if r_day == day_key:
+            seq += 1
+            if r["id"] == sig["id"]:
+                return seq
+    return max(seq, 1)
 
-def render_gold_signal(sig: dict) -> str:
+async def render_gold_signal(sig: dict) -> str:
+    seq = await day_seq_for_signal(sig)
     e = sig["entry"]
     side = "🟢 BUY" if sig["side"] == "BUY" else "🔴 SELL"
     date_s, time_s = fmt_local_dt(sig["created_at"]).split(" ")
     lines = [
         f"🕒 <b>{time_s}</b> · {date_s}",
-        f"🥇 <b>XAU/USD signal #{sig['id']}</b>",
+        f"🥇 <b>Signal #{seq}</b> (ID #{sig['id']})",
+        f"📍 <b>{side}</b> <code>{e:.2f}</code>",
+    ]
+    if sig.get("zone_lo") is not None and sig.get("zone_hi") is not None:
+        lines.append(f"🎯 Kirish zonasi: <code>{sig['zone_lo']:.2f} – {sig['zone_hi']:.2f}</code>")
+    lines.append(f"🛑 SL: <code>{sig['sl']:.2f}</code> (-{pips_between(sig['sl'], e):.0f} pip)")
+    for n, k in ((1, "tp1"), (2, "tp2"), (3, "tp3")):
+        if sig.get(k):
+            lines.append(f"🎯 TP{n}: <code>{sig[k]:.2f}</code> (+{pips_between(sig[k], e):.0f} pip)")
+    if sig.get("reason"):
+        lines.append(f"💡 {html.escape(sig['reason'])}")
+    lines.append("⚠️ Risk o‘zingizda: SL ni doim qo‘ying.")
+    return "\n".join(lines)
+    if sig.get("zone_lo") is not None and sig.get("zone_hi") is not None:
+        lines.append(f"🎯 Kirish zonasi: <code>{sig['zone_lo']:.2f} – {sig['zone_hi']:.2f}</code>")
+    lines.append(f"🛑 SL: <code>{sig['sl']:.2f}</code> (-{pips_between(sig['sl'], e):.0f} pip)")
+    for n, k in ((1, "tp1"), (2, "tp2"), (3, "tp3")):
+        if sig.get(k):
+            lines.append(f"🎯 TP{n}: <code>{sig[k]:.2f}</code> (+{pips_between(sig[k], e):.0f} pip)")
+    if sig.get("reason"):
+        lines.append(f"💡 {html.escape(sig['reason'])}")
+    lines.append("⚠️ Risk o‘zingizda: SL ni doim qo‘ying.")
+    return "\n".join(lines)
     ]
     strat = STRATEGY_LABEL.get(sig.get("strategy") or "MANUAL", "")
     if strat:
@@ -885,21 +927,14 @@ def render_be_advice(sig: dict, price: float) -> str:
 
 def render_prealert(pre: dict) -> str:
     side, price = pre["side"], pre["price"]
-    sgn = 1 if side == "BUY" else -1
-    sl_p = SL_STEPS[1]
-    sl = price - sgn * sl_p * PIP_SIZE
-    tps = [price + sgn * q * PIP_SIZE for q in TP_PIPS]
     z = ZONE_PIPS * PIP_SIZE
     zl, zh = (price - z, price) if side == "BUY" else (price, price + z)
     return (
         f"{_time_line()}\n"
-        f"⚠️ <b>Tayyor turing!</b> Yaqin daqiqalarda <b>{side}</b> signal chiqishi mumkin.\n"
-        f"Sabab: narx likvidlik zonasi <code>{pre['level']:.2f}</code> yaqiniga keldi (bank manipulyatsiyasi ehtimoli).\n\n"
-        f"💵 Narx: <code>{price:.2f}</code>\n"
-        f"🎯 Taxminiy kirish zonasi: <code>{zl:.2f} – {zh:.2f}</code>\n"
-        f"🛑 SL: <code>{sl:.2f}</code> (-{sl_p} pip)\n"
-        f"✅ TP1: <code>{tps[0]:.2f}</code> · TP2: <code>{tps[1]:.2f}</code> · TP3: <code>{tps[2]:.2f}</code>\n\n"
-        "Bu faqat ogohlantirish, hali kirish signali emas: darajalar taxminiy. Aniq signalni kuting."
+        f"⏳ <b>{side} kutilmoqda</b> — narx zonaga yaqinlashdi.\n"
+        f"🎯 Kirish zonasi: <code>{zl:.2f} – {zh:.2f}</code>\n"
+        f"📍 Likvidlik darajasi: <code>{pre['level']:.2f}</code>\n"
+        "Tasdiqlangan signal va SL/TP impuls yopilgach yuboriladi."
     )
 
 
@@ -919,6 +954,28 @@ async def gold_report_text(day: date, scope: str = "public") -> str:
     active = [r for r in rows if r["status"] != "CANCEL"]
     if not active:
         return f"{title}\n\nBu kun gold signal berilmagan."
+
+    tp_cnt = sum(1 for r in active if r["status"] in ("TP1", "TP2", "TP3", "WIN"))
+    sl_cnt = sum(1 for r in active if r["status"] in ("SL", "LOSS"))
+    be_cnt = sum(1 for r in active if r["status"] == "BE")
+    open_cnt = sum(1 for r in active if r["status"] == "OPEN")
+    closed = tp_cnt + sl_cnt
+    win_rate = (tp_cnt / closed * 100) if closed else 0.0
+    total_pips = sum(float(r.get("pips") or 0.0) for r in active)
+
+    lines = [
+        title,
+        "",
+        f"📊 Jami: <b>{len(active)}</b> · ✅ TP: <b>{tp_cnt}</b> · ❌ SL: <b>{sl_cnt}</b> · ⚖️ BE: <b>{be_cnt}</b> · ⏳ Ochiq: <b>{open_cnt}</b>",
+        f"📈 Win rate: <b>{win_rate:.1f}%</b> · Pips: <b>{total_pips:+.0f}</b>",
+        "",
+    ]
+    for idx, r in enumerate(active, start=1):
+        side = "BUY" if r["side"] == "BUY" else "SELL"
+        status = r.get("status") or "OPEN"
+        pips = float(r.get("pips") or 0.0)
+        lines.append(f"#{idx} · <b>{side}</b> <code>{float(r['entry']):.2f}</code> — <b>{status}</b> ({pips:+.0f} pip)")
+    return "\n".join(lines)
 
     def cnt(s: str) -> int:
         return sum(1 for r in active if r["status"] == s)
@@ -1533,7 +1590,7 @@ async def publish_auto_signal(det: dict) -> dict | None:
         strategy=det["strategy"], reason=det["reason"], live=1, paper=paper, seq=seq,
     )
     if created:
-        await send_event(sig, render_gold_signal(sig), "gold")
+        await send_event(sig, await render_gold_signal(sig), "gold")
     return sig if created else None
 
 
@@ -1563,8 +1620,38 @@ async def track_one(sig: dict, bar: dict):
     buy = sig["side"] == "BUY"
     entry = sig["entry"]
     status = sig["status"]
-    be_active = bool(sig["be_sent"]) or status in ("TP1", "TP2")
+    be_active = bool(sig.get("be_sent")) or status in ("TP1", "TP2")
     stop = entry if be_active else sig["sl"]
+
+    if (l <= stop) if buy else (h >= stop):
+        if status == "OPEN":
+            new, changed = await set_gold_result(sig["id"], "BE" if sig.get("be_sent") else "SL")
+            if changed:
+                await send_event(new, render_result_update(new), "result")
+        return
+
+    favorable_pips = ((h - entry) if buy else (entry - l)) / PIP_SIZE
+    if status == "OPEN" and not sig.get("p50_sent") and favorable_pips >= MILESTONE_50_PIPS:
+        async with aiosqlite.connect(DB_NAME) as db:
+            await db.execute("UPDATE gold_signals SET p50_sent = 1 WHERE id = ?", (sig["id"],))
+            await db.commit()
+        await send_event(sig, f"Signal #{sig['id']} ({sig['side']}): <b>+50 pips ✅</b>", "be")
+
+    if status == "OPEN" and not sig.get("be_sent") and favorable_pips >= BE_ARM_PIPS:
+        async with aiosqlite.connect(DB_NAME) as db:
+            await db.execute("UPDATE gold_signals SET be_sent = 1 WHERE id = ?", (sig["id"],))
+            await db.commit()
+        await send_event(
+            sig,
+            f"Signal #{sig['id']} ({sig['side']}): <b>+80 pips — bez ubitka qiling</b> (SL -> <code>{entry:.2f}</code>)",
+            "be",
+        )
+
+    reached = (h >= sig["tp1"]) if buy else (l <= sig["tp1"])
+    if reached and status == "OPEN":
+        new, changed = await set_gold_result(sig["id"], "TP1", keep_live=True)
+        if changed:
+            await send_event(new, render_result_update(new), "result")
 
     # 1) Stop (konservativ: bir shamda ham stop, ham TP bo'lsa, stop birinchi deb olinadi)
     if (l <= stop) if buy else (h >= stop):
@@ -3853,7 +3940,7 @@ async def gold_latest(message: Message):
             reply_markup=plans_kb(),
         )
         return
-    await send_safe_html(message, "<b>Oxirgi signal:</b>\n\n" + render_gold_signal(sig))
+    await send_safe_html(message, "<b>Oxirgi signal:</b>\n\n" + await render_gold_signal(sig))
 
 
 def report_kb() -> InlineKeyboardMarkup:
@@ -3929,7 +4016,8 @@ async def cmd_signal(message: Message):
     if not created:
         await send_safe_html(message, f"⚠️ Xuddi shunday signal 2 daqiqa ichida allaqachon berilgan (#{sig['id']}).")
         return
-    sent, failed = await broadcast(render_gold_signal(sig), "gold")
+gold_text = await render_gold_signal(sig)
+    sent, failed = await broadcast(gold_text, "gold", photo_path=candle_photo_for_side(sig["side"]))
     await send_safe_html(
         message,
         f"✅ Signal #{sig['id']} yuborildi: {sent} ta, xato: {failed} ta.\n"
@@ -3948,8 +4036,7 @@ async def cmd_open(message: Message):
         await send_safe_html(message, "Ochiq signal yo‘q.")
         return
     for sig in reversed(rows):
-        await send_safe_html(message, render_gold_signal(sig), reply_markup=result_kb(sig["id"], bool(sig.get("tp3"))))
-
+        await send_safe_html(message, await render_gold_signal(sig), reply_markup=result_kb(sig["id"], bool(sig.get("tp3"))))
 
 @dp.message(Command("result"))
 async def cmd_result(message: Message):
@@ -4100,10 +4187,15 @@ async def _wh_gold_signal(payload: dict) -> web.Response:
         return web.json_response({"ok": False, "error": "side: buy yoki sell bo'lishi kerak"}, status=400)
     err = validate_levels(side, entry, sl, tp1, tp2)
     if err:
-        return web.json_response({"ok": False, "error": err}, status=400)
+           return web.json_response({"ok": False, "error": err}, status=400)
     sig, created = await create_gold_signal(side, entry, sl, tp1, tp2, str(payload.get("note") or "")[:200])
     if created and payload.get("broadcast", True):
-        _spawn(broadcast(render_gold_signal(sig), "gold"))
+        async def _send_gold_signal_task(s: dict):
+    text = await render_gold_signal(s)
+    await broadcast(text, "gold", photo_path=candle_photo_for_side(s["side"]))
+
+
+_spawn(_send_gold_signal_task(sig))
     return web.json_response({"ok": True, "id": sig["id"], "duplicate": not created})
 
 
