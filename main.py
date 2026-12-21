@@ -4174,12 +4174,14 @@ async def _wh_gold_signal(payload: dict) -> web.Response:
         return web.json_response({"ok": False, "error": "side: buy yoki sell bo'lishi kerak"}, status=400)
     err = validate_levels(side, entry, sl, tp1, tp2)
     if err:
-           return web.json_response({"ok": False, "error": err}, status=400)
+return web.json_response({"ok": False, "error": err}, status=400)
     sig, created = await create_gold_signal(side, entry, sl, tp1, tp2, str(payload.get("note") or "")[:200])
     if created and payload.get("broadcast", True):
         async def _send_gold_signal_task(s: dict):
-    text = await render_gold_signal(s)
-    await broadcast(text, "gold", photo_path=candle_photo_for_side(s["side"]))
+            text = await render_gold_signal(s)
+            await broadcast(text, "gold", photo_path=candle_photo_for_side(s["side"]))
+
+        _spawn(_send_gold_signal_task(sig))
 
 
 _spawn(_send_gold_signal_task(sig))
