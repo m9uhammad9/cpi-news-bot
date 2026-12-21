@@ -3980,6 +3980,8 @@ async def tv_webhook(request: web.Request):
 
 async def start_web() -> web.AppRunner:
     app = web.Application()
+    app.router.add_get("/", miniapp_page)
+    app.router.add_get("/favicon.ico", lambda request: web.Response(status=204))
     app.router.add_get("/health", health_check)
     app.router.add_post("/webhook/tv", tv_webhook)
     app.router.add_get("/app", miniapp_page)
