@@ -88,6 +88,8 @@ ZONE_PIPS = 3
 TWELVEDATA_API_KEY = os.getenv("TWELVEDATA_API_KEY", "").strip()
 PRICE_SYMBOL = os.getenv("PRICE_SYMBOL", "XAU/USD").strip()
 PAY_DETAILS_ENV = os.getenv("PAY_DETAILS", "").strip()
+ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "muhammad_0413").strip().lstrip("@")
+SUPPORT_LABEL = "💬 Admin bilan bog‘lanish"
 
 _pub = os.getenv("PUBLIC_URL", "").strip().rstrip("/")
 if not _pub and os.getenv("RAILWAY_PUBLIC_DOMAIN", "").strip():
@@ -2841,6 +2843,7 @@ def plans_kb() -> InlineKeyboardMarkup:
         rows.append([InlineKeyboardButton(text="🌐 Mini ilovada ochish", web_app=WebAppInfo(url=WEBAPP_URL + "?tab=plans"))])
     rows.append([InlineKeyboardButton(text=f"{PLAN_ICON[n]} {PLANS[n][0]}", callback_data=f"sub:buy:{n}") for n in PLANS])
     rows.append([InlineKeyboardButton(text=REF_LABEL, callback_data="ref:open")])
+    rows.append([InlineKeyboardButton(text=SUPPORT_LABEL, url=f"https://t.me/{ADMIN_USERNAME}")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -3669,11 +3672,29 @@ main_menu = ReplyKeyboardMarkup(
     keyboard=[
         [KeyboardButton(text=GOLD_LABEL), KeyboardButton(text=REPORT_LABEL)],
         [KeyboardButton(text=NEWS_LABEL), KeyboardButton(text=SUB_LABEL)],
-        [KeyboardButton(text=REF_LABEL)],
+        [KeyboardButton(text=REF_LABEL), KeyboardButton(text=SUPPORT_LABEL)],
     ],
     resize_keyboard=True,
     input_field_placeholder="Bo‘limni tanlang yoki savol yozing",
 )
+
+
+def support_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=SUPPORT_LABEL, url=f"https://t.me/{ADMIN_USERNAME}")]
+        ]
+    )
+
+
+@dp.message(F.text == SUPPORT_LABEL)
+async def support_menu(message: Message):
+    await send_safe_html(
+        message,
+        f"💬 Savol, to‘lov yoki chek bo‘yicha admin: @{html.escape(ADMIN_USERNAME)}",
+        reply_markup=support_kb(),
+    )
+
 
 NEWS_HELP = {
     "CPI": "AQShda narxlar qanchalik oshgani (inflyatsiya).",
@@ -3693,6 +3714,7 @@ START_TEXT = (
     "🗓 <b>Haftalik newslar</b> — shu haftadagi muhim yangiliklar (kunlik va haftalik), natijalar tarixi va AI taxmini\n"
     "💎 <b>Obuna</b> — signal tariflari (Start, Pro, VIP) va to‘lov\n"
     "👥 <b>Referal</b> — 5 ta do‘st = +1 oy Start bonus (/ref)\n"
+    "💬 <b>Admin bilan bog‘lanish</b> — savol, to‘lov va chek bo‘yicha aloqa\n"
     "ℹ️ Bot haqida qisqacha: /help\n\n"
     "Yangi signal chiqsa, sizga avtomatik yuboriladi. To‘xtatish: /stop"
 )
@@ -3710,6 +3732,7 @@ HELP_TEXT = (
     "👥 <b>Referal</b> — /ref yoki tugma orqali havolangizni oling; 5 ta tasdiqlangan do‘stga +1 oy Start bonus beriladi.\n\n"
     "To‘xtatish: /stop, qayta yoqish: /start.\n"
     "Savolingiz bo‘lsa, shunchaki yozing, AI javob beradi.\n\n"
+    "💬 Admin bilan bog‘lanish: menyudagi «Admin bilan bog‘lanish» tugmasi orqali.\n\n"
     "⚠️ Bu moliyaviy maslahat emas. Risk o‘zingizda: SL ni doim qo‘ying."
 )
 
@@ -4064,7 +4087,8 @@ async def gold_report_cb(callback: CallbackQuery):
     if not 0 <= back <= 30:
         return
     day = local_now().date() - timedelta(days=back)
-    await send_safe_html(callback.message, await gold_report_text(day))
+    await send_safe_html(message=callback.message, text=await gold_report_text(day))
+
 
 @dp.message(Command("report"))
 async def cmd_report(message: Message):
