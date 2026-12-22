@@ -3682,16 +3682,17 @@ main_menu = ReplyKeyboardMarkup(
 def support_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text=SUPPORT_LABEL, url=f"https://t.me/{ADMIN_USERNAME}")]
+            [InlineKeyboardButton(text="✍️ Xabar yozish", callback_data="sup:ask")]
         ]
     )
 
 
 @dp.message(F.text == SUPPORT_LABEL)
 async def support_menu(message: Message):
+    _support_waiting[message.from_user.id] = time.monotonic() + 900
     await send_safe_html(
         message,
-        f"💬 Savol, to‘lov yoki chek bo‘yicha admin: @{html.escape(ADMIN_USERNAME)}",
+        "💬 Savol, to‘lov yoki chek bo‘yicha xabaringizni shu yerga yozing — bot orqali adminga yuboriladi.",
         reply_markup=support_kb(),
     )
 
