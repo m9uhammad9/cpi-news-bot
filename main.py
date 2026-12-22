@@ -109,6 +109,7 @@ GOLD_LABEL = "🥇 Gold Signal"
 NEWS_LABEL = "🗓 Haftalik newslar"
 OLD_NEWS_LABELS = ("📰 News natijalar", "📰 Yangiliklar")
 SUB_LABEL = "💎 Obuna"
+REF_LABEL = "👥 Referal"
 PLANS = {
     1: ("Start", 30, "$14", 5),
     2: ("Pro", 90, "$34", 7),
@@ -129,6 +130,7 @@ _client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 _signal_locks = {code: asyncio.Lock() for code in VALID_CODES}
 _last_ai: dict[int, float] = {}
 _bg_tasks: set[asyncio.Task] = set()
+_bot_username: str | None = None
 
 
 def utc_now() -> datetime:
@@ -140,6 +142,15 @@ def _spawn(coro):
     _bg_tasks.add(task)
     task.add_done_callback(_bg_tasks.discard)
     return task
+
+
+async def get_bot_username() -> str:
+    global _bot_username
+    if _bot_username:
+        return _bot_username
+    info = await bot.get_me()
+    _bot_username = info.username or "cpi_news_uz_bot"
+    return _bot_username
 
 
 # --------------------------------------------------------------------------
@@ -1586,7 +1597,6 @@ async def track_one(sig: dict, bar: dict):
     be_active = bool(sig.get("be_sent")) or status in ("TP1", "TP2")
     stop = entry if be_active else sig["sl"]
 
-    # 1) Stop (konservativ: bir shamda ham stop, ham TP bo'lsa, stop birinchi)
     if (l <= stop) if buy else (h >= stop):
         if status == "OPEN":
             new, changed = await set_gold_result(sig["id"], "BE" if sig.get("be_sent") else "SL")
@@ -1601,7 +1611,6 @@ async def track_one(sig: dict, bar: dict):
         await update_signal_fields(sig["id"], p50_sent=1)
         await send_event(sig, f"Signal #{sig['id']} ({sig['side']}): <b>+{MILESTONE_50_PIPS:.0f} pips ✅</b>", "be")
 
-    # 2) TP darajalari
     def reached(level: float) -> bool:
         return (h >= level) if buy else (l <= level)
 
@@ -1619,7 +1628,6 @@ async def track_one(sig: dict, bar: dict):
             await send_event(new, render_result_update(new), "result")
         return
 
-    # 3) Vaqt tugadi
     age_min = (utc_now() - _parse_ts(sig["created_at"])).total_seconds() / 60
     if age_min >= SIGNAL_MAX_MIN:
         if status == "OPEN":
@@ -1631,7 +1639,6 @@ async def track_one(sig: dict, bar: dict):
             await update_signal_fields(sig["id"], live=0)
         return
 
-    # 4) Bez ubitka ogohlantirishi
     if status == "OPEN" and not sig.get("be_sent"):
         extreme = h if buy else l
         prev = sig["mfe"] if sig.get("mfe") is not None else entry
@@ -2617,9 +2624,11 @@ async def engine_diagnosis() -> str:
 
 
 # --------------------------------------------------------------------------
-# Obuna (Start / Pro / VIP)
+# Obuna (Start / Pro / VIP) va Referal
 # --------------------------------------------------------------------------
 _last_subs_tick = -1e9
+REFERRAL_GOAL = 5
+REFERRAL_BONUS_PLAN = 1
 
 
 async def paywall_on() -> bool:
@@ -2692,10 +2701,6 @@ async def activate_sub(uid: int, plan: int) -> datetime:
     return new_exp
 
 
-REFERRAL_GOAL = 5
-REFERRAL_BONUS_PLAN = 1
-
-
 async def register_referral(referred_id: int, referrer_id: int) -> bool:
     if referrer_id <= 0 or referred_id == referrer_id:
         return False
@@ -2717,42 +2722,44 @@ async def register_referral(referred_id: int, referrer_id: int) -> bool:
     return True
 
 
-async def maybe_grant_referral_bonus(referrer_id: int) -> bool:
-    async with aiosqlite.connect(DB_NAME) as db:
-        cur = await db.execute(
-            "SELECT COUNT(*) FROM referrals WHERE referrer_id = ? AND verified = 1 AND reward_claimed = 0",
-            (referrer_id,),
-        )
-        cnt = int((await cur.fetchone())[0] or 0)
-        if cnt < REFERRAL_GOAL:
-            return False
-        await db.execute(
-            """
-            UPDATE referrals SET reward_claimed = 1
-            WHERE referred_id IN (
-                SELECT referred_id FROM referrals
-                WHERE referrer_id = ? AND verified = 1 AND reward_claimed = 0
-                ORDER BY created_at ASC LIMIT ?
+async def maybe_grant_referral_bonus(referrer_id: int) -> int:
+    granted = 0
+    while True:
+        async with aiosqlite.connect(DB_NAME) as db:
+            cur = await db.execute(
+                "SELECT COUNT(*) FROM referrals WHERE referrer_id = ? AND verified = 1 AND reward_claimed = 0",
+                (referrer_id,),
             )
-            """,
-            (referrer_id, REFERRAL_GOAL),
-        )
-        await db.commit()
-    exp = await activate_sub(referrer_id, REFERRAL_BONUS_PLAN)
-    try:
-        await bot.send_message(
-            referrer_id,
-            f"🎉 5 ta do‘stingiz tasdiqlandi! Sizga bonus <b>+1 oy Start</b> obunasi berildi ({_fmt_exp(exp.strftime(TS_FMT))} gacha).",
-            parse_mode="HTML",
-        )
-    except Exception:
-        pass
-    return True
+            cnt = int((await cur.fetchone())[0] or 0)
+            if cnt < REFERRAL_GOAL:
+                break
+            await db.execute(
+                """
+                UPDATE referrals SET reward_claimed = 1
+                WHERE referred_id IN (
+                    SELECT referred_id FROM referrals
+                    WHERE referrer_id = ? AND verified = 1 AND reward_claimed = 0
+                    ORDER BY created_at ASC LIMIT ?
+                )
+                """,
+                (referrer_id, REFERRAL_GOAL),
+            )
+            await db.commit()
+        exp = await activate_sub(referrer_id, REFERRAL_BONUS_PLAN)
+        granted += 1
+        try:
+            await bot.send_message(
+                referrer_id,
+                f"🎉 {REFERRAL_GOAL} ta do‘stingiz tasdiqlandi! Sizga bonus <b>+1 oy Start</b> obunasi berildi ({_fmt_exp(exp.strftime(TS_FMT))} gacha).",
+                parse_mode="HTML",
+            )
+        except Exception:
+            pass
+    return granted
 
 
 async def referral_stats(uid: int) -> dict:
-    bot_info = await bot.get_me()
-    uname = bot_info.username or "cpi_news_uz_bot"
+    uname = await get_bot_username()
     async with aiosqlite.connect(DB_NAME) as db:
         cur = await db.execute(
             "SELECT COUNT(*) FROM referrals WHERE referrer_id = ? AND verified = 1 AND reward_claimed = 0",
@@ -2771,6 +2778,28 @@ async def referral_stats(uid: int) -> dict:
         "left": max(REFERRAL_GOAL - pending, 0),
         "bonuses": claimed_rows // REFERRAL_GOAL,
     }
+
+
+async def referral_text(uid: int) -> str:
+    r = await referral_stats(uid)
+    return (
+        "👥 <b>Referal dasturi</b>\n\n"
+        f"• Har <b>{r['goal']} ta</b> tasdiqlangan do‘st = <b>+1 oy Start</b> obuna\n"
+        f"• Joriy navbatda: <b>{r['verified']} / {r['goal']}</b> (qoldi: {r['left']} ta)\n"
+        f"• Olingan bonus: <b>{r['bonuses']} oy</b>\n\n"
+        f"🔗 Havolangiz:\n<code>{html.escape(r['link'])}</code>"
+    )
+
+
+def referral_kb(uid: int) -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(text="💎 Obuna menyusi", callback_data="ref:plans")],
+    ]
+    if WEBAPP_URL:
+        rows.append(
+            [InlineKeyboardButton(text="🌐 Mini ilovada ochish", web_app=WebAppInfo(url=WEBAPP_URL + "?tab=referral"))]
+        )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def _fmt_exp(ts: str) -> str:
@@ -2811,6 +2840,7 @@ def plans_kb() -> InlineKeyboardMarkup:
     if WEBAPP_URL:
         rows.append([InlineKeyboardButton(text="🌐 Mini ilovada ochish", web_app=WebAppInfo(url=WEBAPP_URL + "?tab=plans"))])
     rows.append([InlineKeyboardButton(text=f"{PLAN_ICON[n]} {PLANS[n][0]}", callback_data=f"sub:buy:{n}") for n in PLANS])
+    rows.append([InlineKeyboardButton(text=REF_LABEL, callback_data="ref:open")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -2828,6 +2858,26 @@ def pay_kb(pid: int) -> InlineKeyboardMarkup:
 @dp.message(F.text == SUB_LABEL)
 async def sub_menu(message: Message):
     await send_safe_html(message, await plans_text(message.from_user.id), reply_markup=plans_kb())
+
+
+@dp.message(F.text == REF_LABEL)
+@dp.message(Command("ref"))
+async def cmd_ref(message: Message):
+    uid = message.from_user.id
+    await send_safe_html(message, await referral_text(uid), reply_markup=referral_kb(uid))
+
+
+@dp.callback_query(F.data.startswith("ref:"))
+async def ref_cb(callback: CallbackQuery):
+    await callback.answer()
+    if not callback.message:
+        return
+    act = callback.data.split(":", 1)[1]
+    uid = callback.from_user.id
+    if act == "open":
+        await edit_or_send(callback.message, await referral_text(uid), referral_kb(uid))
+    elif act == "plans":
+        await edit_or_send(callback.message, await plans_text(uid), plans_kb())
 
 
 @dp.message(Command("mysub"))
@@ -3619,6 +3669,7 @@ main_menu = ReplyKeyboardMarkup(
     keyboard=[
         [KeyboardButton(text=GOLD_LABEL), KeyboardButton(text=REPORT_LABEL)],
         [KeyboardButton(text=NEWS_LABEL), KeyboardButton(text=SUB_LABEL)],
+        [KeyboardButton(text=REF_LABEL)],
     ],
     resize_keyboard=True,
     input_field_placeholder="Bo‘limni tanlang yoki savol yozing",
@@ -3641,6 +3692,7 @@ START_TEXT = (
     "📅 <b>Kunlik hisobot</b> — kun natijalari\n"
     "🗓 <b>Haftalik newslar</b> — shu haftadagi muhim yangiliklar (kunlik va haftalik), natijalar tarixi va AI taxmini\n"
     "💎 <b>Obuna</b> — signal tariflari (Start, Pro, VIP) va to‘lov\n"
+    "👥 <b>Referal</b> — 5 ta do‘st = +1 oy Start bonus (/ref)\n"
     "ℹ️ Bot haqida qisqacha: /help\n\n"
     "Yangi signal chiqsa, sizga avtomatik yuboriladi. To‘xtatish: /stop"
 )
@@ -3654,7 +3706,8 @@ HELP_TEXT = (
     "🗓 <b>Haftalik newslar</b> — bugungi va shu haftadagi muhim iqtisodiy yangiliklar kalendari (🔴 juda muhim, 🟠 muhim), "
     "shuningdek yangilikdan keyin oltin qanday yurgani va AI taxmini. "
     "Yangilikdan bir necha daqiqa oldin news signal yuboriladi.\n\n"
-    "💎 <b>Obuna</b> — avtomatik signallar uchun 3 ta tarif: Start, Pro, VIP. To‘lovdan keyin chekni yuborasiz, admin tasdiqlaydi.\n\n"
+    "💎 <b>Obuna</b> — avtomatik signallar uchun 3 ta tarif: Start, Pro, VIP. To‘lovdan keyin chekni yuborasiz, admin tasdiqlaydi.\n"
+    "👥 <b>Referal</b> — /ref yoki tugma orqali havolangizni oling; 5 ta tasdiqlangan do‘stga +1 oy Start bonus beriladi.\n\n"
     "To‘xtatish: /stop, qayta yoqish: /start.\n"
     "Savolingiz bo‘lsa, shunchaki yozing, AI javob beradi.\n\n"
     "⚠️ Bu moliyaviy maslahat emas. Risk o‘zingizda: SL ni doim qo‘ying."
@@ -3733,6 +3786,7 @@ PUBLIC_COMMANDS = [
     BotCommand(command="start", description="Botni boshlash / asosiy menyu"),
     BotCommand(command="help", description="Bot qanday ishlaydi"),
     BotCommand(command="report", description="Kunlik hisobot"),
+    BotCommand(command="ref", description="Referal havolasi va bonus"),
     BotCommand(command="stop", description="Signallarni o‘chirish"),
     BotCommand(command="mysub", description="Obuna holatim"),
 ]
