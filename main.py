@@ -33,6 +33,7 @@ from aiogram.types import (
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
+from support_handlers import register_support_handlers
 
 load_dotenv()
 logging.basicConfig(
@@ -4204,7 +4205,6 @@ async def gold_result_cb(callback: CallbackQuery):
         )
 
 
-@dp.message()
 async def qa_handler(message: Message):
     if not message.text:
         return
@@ -4413,12 +4413,24 @@ async def main():
     _spawn(daily_stats_loop())
     _spawn(news_loop())
     _spawn(price_poll_loop())
+    register_support_handlers(
+        dp=dp,
+        bot=bot,
+        admin_ids=ADMIN_IDS,
+        db_path=DB_NAME,
+        send_safe_html=send_safe_html,
+        qa_handler=qa_handler,
+    )
     try:
         await dp.start_polling(bot)
     finally:
         await runner.cleanup()
         await bot.session.close()
-
+    try:
+        await dp.start_polling(bot)
+    finally:
+        await runner.cleanup()
+        await bot.session.close()
 
 if __name__ == "__main__":
     asyncio.run(main())
