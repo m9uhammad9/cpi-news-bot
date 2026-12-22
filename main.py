@@ -4064,8 +4064,7 @@ async def gold_report_cb(callback: CallbackQuery):
     if not 0 <= back <= 30:
         return
     day = local_now().date() - timedelta(days=back)
-    await send_safe_html(message=callback.message, text=await gold_report_text(day))
-
+    await send_safe_html(callback.message, await gold_report_text(day))
 
 @dp.message(Command("report"))
 async def cmd_report(message: Message):
