@@ -2006,4 +2006,1627 @@ async def sync_news_schedule(events: list[dict]) -> int:
         have = {(r[1], r[2]) for r in rows}
         for r in rows:
             if r[3] == 1 and r[4] == 0 and (r[1], r[2]) not in want:
-                await db.execute("DELETE FROM news_schedule
+                await db.execute("DELETE FROM news_schedule WHERE id = ?", (r[0],))
+        for code, when_s in want:
+            if (code, when_s) not in have:
+                await db.execute(
+                    "INSERT INTO news_schedule (code, when_utc, created_at, auto) VALUES (?, ?, ?, 1)",
+                    (code, when_s, now_s),
+                )
+                added += 1
+        await db.commit()
+    return added
+
+
+async def get_calendar() -> tuple[list[dict], datetime | None]:
+    async with _cal_lock:
+        now = time.monotonic()
+        fresh = _cal["updated"] is not None and now - _cal["mono"] < CAL_TTL
+        if not fresh and now >= _cal["next_try"]:
+            try:
+                raw = await fetch_calendar_raw()
+                events = parse_calendar(raw)
+                if not events:
+                    raise ValueError("kalendar bo'sh")
+                _cal.update(events=events, updated=utc_now(), mono=now)
+                await set_setting("cal_json", json.dumps(raw))
+                await sync_news_schedule(events)
+            except Exception as e:
+                log.warning("Kalendarni yuklab bo'lmadi: %s", e)
+                _cal["next_try"] = now + CAL_RETRY
+        if not _cal["events"]:
+            saved = await get_setting("cal_json")
+            if saved:
+                try:
+                    _cal["events"] = parse_calendar(json.loads(saved))
+                except Exception:
+                    pass
+        return _cal["events"], _cal["updated"]
+
+
+def event_lines(e: dict) -> list[str]:
+    t = e["when"].astimezone(LOCAL_TZ).strftime("%H:%M")
+    star = " 🥇" if news_code_for(e["title"], e["cur"]) else ""
+    lines = [
+        f"{IMPACT_ICON.get(e['impact'], '⚪')} <b>{t}</b> · {html.escape(e['cur'])} · {html.escape(e['title'])}{star}"
+    ]
+    parts = []
+    if e["actual"]:
+        parts.append(f"Natija: <b>{html.escape(e['actual'])}</b>")
+    if e["forecast"]:
+        parts.append(f"Prognoz: {html.escape(e['forecast'])}")
+    if e["previous"]:
+        parts.append(f"Oldingi: {html.escape(e['previous'])}")
+    if parts:
+        lines.append("   ┗ " + " · ".join(parts))
+    return lines
+
+
+def fit_lines(lines: list[str], limit: int) -> str:
+    out, size = [], 0
+    for i, ln in enumerate(lines):
+        if size + len(ln) + 1 > limit:
+            out.append(f"… yana {len(lines) - i} qator. Qolganini kunlik ko‘rinishda ko‘ring.")
+            break
+        out.append(ln)
+        size += len(ln) + 1
+    return "\n".join(out)
+
+
+async def calendar_text(mode: str, offset: int, flt: str) -> str:
+    events, updated = await get_calendar()
+    day = local_now().date() + timedelta(days=offset)
+    title = f"📆 <b>Kunlik newslar — {fmt_day(day)}</b>" if mode == "d" else "🗓 <b>Haftalik newslar</b>"
+    scope = "faqat USD (oltin uchun)" if flt == "usd" else "barcha valyutalar"
+    head = [title, f"<i>{html.escape(BOT_TZ_NAME)} vaqti · {scope} · faqat 🔴 🟠 muhimlari</i>", ""]
+    if not events:
+        return "\n".join(head + ["⚠️ Kalendar hozir yuklanmadi. Birozdan keyin qayta urinib ko‘ring."])
+
+    evs = [e for e in events if e["impact"] in ("high", "medium") and (flt == "all" or e["cur"] == "USD")]
+    if mode == "d":
+        evs = [e for e in evs if e["when"].astimezone(LOCAL_TZ).date() == day]
+    body: list[str] = []
+    if not evs:
+        body.append("Bu davrda muhim yangilik yo‘q.")
+        if flt == "usd":
+            body.append("Boshqa valyutalarni ko‘rish uchun “🌍 Hamma valyutalar” tugmasini bosing.")
+        if mode == "d":
+            days = [e["when"].astimezone(LOCAL_TZ).date() for e in events]
+            if not (min(days) <= day <= max(days)):
+                body.append("Kalendar faqat joriy haftani qamrab oladi.")
+    cur_day = None
+    for e in evs:
+        d = e["when"].astimezone(LOCAL_TZ).date()
+        if mode == "w" and d != cur_day:
+            if cur_day is not None:
+                body.append("")
+            body.append(f"📆 <b>{fmt_day(d)}</b>")
+            cur_day = d
+        body += event_lines(e)
+
+    foot = ["", f"🥇 — bot shu yangilikdan {NEWS_LEAD_MIN} daqiqa oldin news signal beradi"]
+    foot.append(
+        "Manba: Forex Factory"
+        + (f" · yangilangan {updated.astimezone(LOCAL_TZ).strftime('%H:%M')}" if updated else "")
+    )
+    return fit_lines(head + body, 3800 - sum(len(x) + 1 for x in foot)) + "\n" + "\n".join(foot)
+
+
+def cal_menu_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="📆 Kunlik (bugun)", callback_data="cal:d:0:usd"),
+                InlineKeyboardButton(text="🗓 Haftalik", callback_data="cal:w:usd"),
+            ],
+            [InlineKeyboardButton(text="📜 Natijalar tarixi va AI taxmin", callback_data="nw:menu")],
+        ]
+    )
+
+
+def cal_kb(mode: str, offset: int, flt: str) -> InlineKeyboardMarkup:
+    other = "all" if flt == "usd" else "usd"
+    flt_text = "🌍 Hamma valyutalar" if flt == "usd" else "🇺🇸 Faqat USD"
+
+    def b(text: str, data: str) -> InlineKeyboardButton:
+        return InlineKeyboardButton(text=text, callback_data=data)
+
+    if mode == "d":
+        rows = [
+            [b("⬅️ Oldingi kun", f"cal:d:{offset - 1}:{flt}"), b("Keyingi kun ➡️", f"cal:d:{offset + 1}:{flt}")],
+            [b("🗓 Haftalik", f"cal:w:{flt}"), b(flt_text, f"cal:d:{offset}:{other}")],
+            [b("🖼 Rasm sifatida", f"cal:img:d:{offset}:{flt}")],
+        ]
+    else:
+        rows = [
+            [b("📆 Kunlik (bugun)", f"cal:d:0:{flt}"), b(flt_text, f"cal:w:{other}")],
+            [b("🖼 Rasm sifatida", f"cal:img:w:{flt}")],
+        ]
+    rows.append([b("⬅️ Orqaga", "cal:menu")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+@dp.callback_query(F.data.startswith("cal:"))
+async def cal_cb(callback: CallbackQuery):
+    await callback.answer()
+    if not callback.message:
+        return
+    parts = callback.data.split(":")
+    if parts[1] == "menu":
+        await edit_or_send(callback.message, CAL_MENU_TEXT, cal_menu_kb())
+        return
+    if parts[1] == "img":
+        try:
+            if parts[2] == "d":
+                mode, off, flt = "d", int(parts[3]), parts[4]
+            elif parts[2] == "w":
+                mode, off, flt = "w", 0, parts[3]
+            else:
+                return
+        except (IndexError, ValueError):
+            return
+        if flt in ("usd", "all") and -7 <= off <= 7:
+            await send_calendar_image(callback.message, callback.from_user.id, mode, off, flt)
+        return
+    try:
+        if parts[1] == "d":
+            mode, off, flt = "d", int(parts[2]), parts[3]
+        elif parts[1] == "w":
+            mode, off, flt = "w", 0, parts[2]
+        else:
+            return
+    except (IndexError, ValueError):
+        return
+    if flt not in ("usd", "all") or not -7 <= off <= 7:
+        return
+    await edit_or_send(callback.message, await calendar_text(mode, off, flt), cal_kb(mode, off, flt))
+
+
+# --------------------------------------------------------------------------
+# Rasm, PDF va tarixni avtomatik yozish
+# --------------------------------------------------------------------------
+REACTION_MIN = int(os.getenv("REACTION_MIN", "15"))
+IMPACT_COLOR = {"high": "#e0453a", "medium": "#f0932b", "low": "#f1c40f"}
+CAL_IMG_MAX = 90
+_render_lock = asyncio.Lock()
+_last_render: dict[int, float] = {}
+
+
+def plain_label(code: str) -> str:
+    return news_label(code).split(" ", 1)[-1]
+
+
+def render_cooldown(user_id: int, seconds: int = 8) -> int:
+    now = time.monotonic()
+    last = _last_render.get(user_id, -1e9)
+    if now - last < seconds:
+        return int(seconds - (now - last)) + 1
+    _last_render[user_id] = now
+    return 0
+
+
+def _table_figure(title, subtitle, columns, rows, footer, width=1100, row_h=32, min_height=0):
+    from matplotlib.figure import Figure
+    from matplotlib.patches import Rectangle
+
+    top, head_h, foot_h, sec_h = 104, 34, 18 + 16 * len(footer), 30
+    height = max(
+        top + head_h + sum(sec_h if r["kind"] == "section" else row_h for r in rows) + foot_h,
+        min_height,
+    )
+    fig = Figure(figsize=(width / 100, height / 100), dpi=100)
+    fig.patch.set_facecolor("#ffffff")
+    ax = fig.add_axes([0, 0, 1, 1])
+    ax.set_xlim(0, width)
+    ax.set_ylim(height, 0)
+    ax.axis("off")
+    ax.add_patch(Rectangle((0, 0), width, 64, color="#1f2a44"))
+    ax.text(24, 33, title, va="center", ha="left", fontsize=17, fontweight="bold", color="#ffffff")
+    ax.text(24, 84, subtitle, va="center", ha="left", fontsize=9.5, color="#5b6575")
+    ax.add_patch(Rectangle((0, top), width, head_h, color="#2f4066"))
+    for h, x, align, _ in columns:
+        ax.text(
+            x,
+            top + head_h / 2,
+            "" if h == "Muhimlik" else h,
+            va="center",
+            ha=align,
+            fontsize=9.5,
+            fontweight="bold",
+            color="#ffffff",
+        )
+    y = top + head_h
+    shade = False
+    for r in rows:
+        if r["kind"] == "section":
+            ax.add_patch(Rectangle((0, y), width, sec_h, color="#dfe7f5"))
+            ax.text(
+                24,
+                y + sec_h / 2,
+                r["text"],
+                va="center",
+                ha="left",
+                fontsize=10.5,
+                fontweight="bold",
+                color="#1f2a44",
+            )
+            y += sec_h
+            shade = False
+            continue
+        if shade:
+            ax.add_patch(Rectangle((0, y), width, row_h, color="#f4f6fa"))
+        shade = not shade
+        for ci, (h, x, align, maxc) in enumerate(columns):
+            if h == "Muhimlik":
+                if r.get("color"):
+                    ax.add_patch(Rectangle((x - 9, y + row_h / 2 - 7), 18, 14, color=r["color"]))
+                continue
+            txt = str(r["cells"][ci])
+            if maxc and len(txt) > maxc:
+                txt = txt[: maxc - 1] + "…"
+            ax.text(x, y + row_h / 2, txt, va="center", ha=align, fontsize=9.5, color="#1b2433")
+        y += row_h
+    for i, line in enumerate(footer):
+        ax.text(24, height - foot_h + 16 + 16 * i, line, va="center", ha="left", fontsize=8.5, color="#5b6575")
+    return fig
+
+
+def _png_bytes(fig) -> bytes:
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=100)
+    return buf.getvalue()
+
+
+def _select_events(events: list[dict], mode: str, day: date, flt: str) -> list[dict]:
+    evs = [e for e in events if e["impact"] in ("high", "medium") and (flt == "all" or e["cur"] == "USD")]
+    if mode == "d":
+        evs = [e for e in evs if e["when"].astimezone(LOCAL_TZ).date() == day]
+    return evs
+
+
+def render_calendar_png(events: list[dict], mode: str, day: date, flt: str, updated: datetime | None) -> bytes:
+    evs = _select_events(events, mode, day, flt)
+    rows: list[dict] = []
+    cur_day = None
+    for e in evs[:CAL_IMG_MAX]:
+        d = e["when"].astimezone(LOCAL_TZ).date()
+        if mode == "w" and d != cur_day:
+            rows.append({"kind": "section", "text": fmt_day(d)})
+            cur_day = d
+        star = "  ★" if news_code_for(e["title"], e["cur"]) else ""
+        rows.append(
+            {
+                "kind": "row",
+                "color": IMPACT_COLOR.get(e["impact"]),
+                "cells": [
+                    e["when"].astimezone(LOCAL_TZ).strftime("%H:%M"),
+                    e["cur"],
+                    "",
+                    e["title"] + star,
+                    e["actual"] or "–",
+                    e["forecast"] or "–",
+                    e["previous"] or "–",
+                ],
+            }
+        )
+    if len(evs) > CAL_IMG_MAX:
+        rows.append(
+            {"kind": "section", "text": f"… yana {len(evs) - CAL_IMG_MAX} ta yangilik (kunlik ko‘rinishda ko‘ring)"}
+        )
+    if not evs:
+        rows.append({"kind": "section", "text": "Bu davrda muhim yangilik yo‘q"})
+    columns = [
+        ("Vaqt", 28, "left", 8),
+        ("Valyuta", 110, "left", 8),
+        ("Muhimlik", 214, "center", 0),
+        ("Yangilik", 262, "left", 56),
+        ("Natija", 850, "right", 10),
+        ("Prognoz", 955, "right", 10),
+        ("Oldingi", 1068, "right", 10),
+    ]
+    title = f"Kunlik newslar — {fmt_day(day)}" if mode == "d" else "Haftalik newslar"
+    scope = "faqat USD (oltin uchun)" if flt == "usd" else "barcha valyutalar"
+    footer = [
+        f"Qizil — juda muhim, to‘q sariq — muhim. ★ — bot shu yangilikdan {NEWS_LEAD_MIN} daqiqa oldin news signal beradi.",
+        "Manba: Forex Factory"
+        + (f" · yangilangan {updated.astimezone(LOCAL_TZ).strftime('%H:%M')}" if updated else ""),
+    ]
+    fig = _table_figure(title, f"{BOT_TZ_NAME} vaqti · {scope}", columns, rows, footer)
+    return _png_bytes(fig)
+
+
+async def send_calendar_image(message: Message, user_id: int, mode: str, off: int, flt: str):
+    wait_s = render_cooldown(user_id)
+    if wait_s:
+        await message.answer(f"⏳ Iltimos, {wait_s} soniyadan keyin qayta urinib ko‘ring.")
+        return
+    events, updated = await get_calendar()
+    if not events:
+        await message.answer("⚠️ Kalendar hozir yuklanmadi. Birozdan keyin qayta urinib ko‘ring.")
+        return
+    day = local_now().date() + timedelta(days=off)
+    try:
+        async with _render_lock:
+            png = await asyncio.to_thread(render_calendar_png, events, mode, day, flt, updated)
+    except ImportError:
+        await message.answer("⚠️ Rasm yaratish uchun matplotlib o‘rnatilmagan (requirements.txt ni yangilang).")
+        return
+    except Exception:
+        log.exception("Kalendar rasmi yaratilmadi")
+        await message.answer("⚠️ Rasm yaratib bo‘lmadi. Matnli ko‘rinishdan foydalaning.")
+        return
+    cap = "🗓 Haftalik newslar" if mode == "w" else f"📆 Kunlik newslar — {fmt_day(day)}"
+    await message.answer_photo(BufferedInputFile(png, filename="newslar.png"), caption=f"{cap} · {BOT_TZ_NAME} vaqti")
+
+
+async def history_rows_since(code: str, days: int) -> list[dict]:
+    since = (local_now().date() - timedelta(days=days)).isoformat()
+    async with aiosqlite.connect(DB_NAME) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(
+            "SELECT * FROM cpi_events WHERE news_code = ? AND event_date >= ? ORDER BY event_date DESC LIMIT 500",
+            (code, since),
+        )
+        return [dict(r) for r in await cur.fetchall()]
+
+
+def row_levels(r: dict) -> tuple[float, float]:
+    sgn = 1 if r["direction"] == "▲" else -1
+    peak = r["price"] + sgn * r["move_pts"] * PIP_SIZE
+    back = peak - sgn * r["otkat_pts"] * PIP_SIZE
+    return peak, back
+
+
+def _history_pages(groups: list[tuple[str, str, list[dict]]], period: str, generated: str) -> list:
+    W = 827
+    sub = f"Davr: oxirgi {period} · tayyorlandi: {generated} ({BOT_TZ_NAME})"
+    footer = [
+        f"Real yozuvlar asosida. 1 pip = {PIP_SIZE:g} narx. Harakat: Boshlang‘ich narx -> Cho‘qqi -> Otkat (qaytish nuqtasi).",
+        f"Avtomatik yozuvlarda hisob yangilikdan keyingi {REACTION_MIN} daqiqa bo‘yicha. Bu moliyaviy maslahat emas.",
+    ]
+    title = "XAU/USD — yangiliklardan keyin narx harakati"
+
+    def pct(r):
+        return f"{r['otkat_pts'] / r['move_pts'] * 100:.0f}%" if r["move_pts"] > 0 else "–"
+
+    sum_cols = [
+        ("Yangilik", 28, "left", 30),
+        ("Soni", 380, "right", 6),
+        ("Yurish (pip)", 500, "right", 10),
+        ("Otkat (pip)", 620, "right", 10),
+        ("Otkat %", 715, "right", 8),
+        ("▲ / ▼", 800, "right", 10),
+    ]
+    sum_rows = []
+    for code, label, rows in groups:
+        n = len(rows)
+        am = sum(r["move_pts"] for r in rows) / n
+        ao = sum(r["otkat_pts"] for r in rows) / n
+        up = sum(1 for r in rows if r["direction"] == "▲")
+        sum_rows.append(
+            {
+                "kind": "row",
+                "cells": [
+                    label,
+                    n,
+                    f"{am:.0f}",
+                    f"{ao:.0f}",
+                    f"{ao / am * 100:.0f}%" if am else "–",
+                    f"{up} / {n - up}",
+                ],
+            }
+        )
+    pages = [_table_figure(title, sub, sum_cols, sum_rows, footer, width=W, row_h=30, min_height=1169)]
+
+    det_cols = [
+        ("Sana", 24, "left", 11),
+        ("Kod", 100, "left", 9),
+        ("Kirish", 190, "right", 8),
+        ("Yo‘n", 230, "center", 4),
+        ("Cho‘qqi", 305, "right", 8),
+        ("Yurish", 380, "right", 7),
+        ("Otkatga", 465, "right", 8),
+        ("Otkat", 540, "right", 7),
+        ("Otkat %", 615, "right", 7),
+        ("Hisobot", 805, "right", 26),
+    ]
+    flat: list[dict] = []
+    for code, label, rows in groups:
+        flat.append({"kind": "section", "text": f"{label} — {len(rows)} ta yozuv"})
+        for r in rows:
+            peak, back = row_levels(r)
+            rep_txt = f"{r['price']:.2f}->{peak:.2f} (otkat {peak:.2f}->{back:.2f})"
+            flat.append(
+                {
+                    "kind": "row",
+                    "cells": [
+                        r["event_date"],
+                        code,
+                        f"{r['price']:.2f}",
+                        r["direction"],
+                        f"{peak:.2f}",
+                        f"{r['move_pts']:.0f}",
+                        f"{back:.2f}",
+                        f"{r['otkat_pts']:.0f}",
+                        pct(r),
+                        rep_txt,
+                    ],
+                }
+            )
+    cap = 31
+    chunks, cur = [], []
+    for item in flat:
+        if len(cur) >= cap:
+            if cur and cur[-1]["kind"] == "section":
+                item_back = cur.pop()
+                chunks.append(cur)
+                cur = [item_back]
+            else:
+                chunks.append(cur)
+                cur = []
+        cur.append(item)
+    if cur:
+        chunks.append(cur)
+    for ch in chunks:
+        pages.append(_table_figure(title, sub, det_cols, ch, footer, width=W, row_h=30, min_height=1169))
+    return pages
+
+
+def render_history_pdf(groups: list[tuple[str, str, list[dict]]], period: str, generated: str) -> bytes:
+    from matplotlib.backends.backend_pdf import PdfPages
+
+    pages = _history_pages(groups, period, generated)
+    buf = io.BytesIO()
+    with PdfPages(buf, metadata={"Title": "XAU/USD yangiliklar tarixi"}) as pdf:
+        for fig in pages:
+            pdf.savefig(fig)
+    return buf.getvalue()
+
+
+@dp.callback_query(F.data.startswith("pdf:"))
+async def pdf_cb(callback: CallbackQuery):
+    await callback.answer()
+    if not callback.message:
+        return
+    try:
+        _, code, yrs = callback.data.split(":")
+    except ValueError:
+        return
+    if (code != "all" and code not in VALID_CODES) or yrs not in ("1", "5"):
+        return
+    wait_s = render_cooldown(callback.from_user.id)
+    if wait_s:
+        await callback.message.answer(f"⏳ Iltimos, {wait_s} soniyadan keyin qayta urinib ko‘ring.")
+        return
+    codes = [c for c, _ in NEWS_TYPES] if code == "all" else [code]
+    groups = []
+    for c in codes:
+        rows = await history_rows_since(c, 365 * int(yrs))
+        if not rows:
+            rows = await get_events(c, years_back=None, limit=500)
+        if rows:
+            groups.append((c, plain_label(c), rows))
+    if not groups:
+        await send_safe_html(
+            callback.message,
+            "📄 <b>PDF tarix</b>\n\n"
+            f"Oxirgi {yrs} yil uchun hozircha real yozuv yo‘q. Bot har bir muhim USD yangiligidan keyin narx "
+            "harakatini (yurish va otkat, pip) avtomatik yozib boradi, shuning uchun tarix yangiliklar o‘tgan sari to‘lib boradi.\n"
+            "Raqamlar to‘qib chiqarilmaydi: faqat haqiqiy yozuvlar PDF ga kiradi.",
+            reply_markup=news_back_kb(code if code != "all" else "CPI"),
+        )
+        return
+    note = await callback.message.answer("⏳ PDF tayyorlanmoqda...")
+    try:
+        async with _render_lock:
+            pdf = await asyncio.to_thread(
+                render_history_pdf, groups, f"{yrs} yil", local_now().strftime("%d.%m.%Y %H:%M")
+            )
+        total = sum(len(r) for _, _, r in groups)
+        name = f"yangiliklar_tarixi_{code.lower()}_{yrs}yil.pdf"
+        await callback.message.answer_document(
+            BufferedInputFile(pdf, filename=name),
+            caption=f"📄 Yangiliklar tarixi · {yrs} yil · {total} ta real yozuv",
+        )
+    except ImportError:
+        await callback.message.answer("⚠️ PDF yaratish uchun matplotlib o‘rnatilmagan (requirements.txt ni yangilang).")
+    except Exception:
+        log.exception("PDF yaratilmadi")
+        await callback.message.answer("⚠️ PDF yaratib bo‘lmadi, birozdan keyin qayta urinib ko‘ring.")
+    finally:
+        try:
+            await note.delete()
+        except Exception:
+            pass
+
+
+async def compute_reaction(when: datetime) -> dict | None:
+    a = (when - timedelta(minutes=3)).strftime(TS_FMT)
+    b = (when + timedelta(minutes=REACTION_MIN)).strftime(TS_FMT)
+    async with aiosqlite.connect(DB_NAME) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT * FROM bars WHERE ts >= ? AND ts <= ? ORDER BY ts ASC", (a, b))
+        bars = [dict(r) for r in await cur.fetchall()]
+    w = when.strftime(TS_FMT)
+    before = [x for x in bars if x["ts"] <= w]
+    after = [x for x in bars if x["ts"] > w]
+    if not before or len(after) < max(REACTION_MIN - 3, 5):
+        return None
+    ref = before[-1]["c"]
+    hi, lo = max(x["h"] for x in after), min(x["l"] for x in after)
+    up, dn = hi - ref, ref - lo
+    direction, extreme, move = ("▲", hi, up) if up >= dn else ("▼", lo, dn)
+    return {
+        "price": ref,
+        "direction": direction,
+        "move": move / PIP_SIZE,
+        "otkat": abs(extreme - after[-1]["c"]) / PIP_SIZE,
+    }
+
+
+async def record_reactions() -> int:
+    now = utc_now()
+    ready = (now - timedelta(minutes=REACTION_MIN + 1)).strftime(TS_FMT)
+    oldest = (now - timedelta(hours=24)).strftime(TS_FMT)
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute(
+            "SELECT id, code, when_utc FROM news_schedule WHERE recorded = 0 AND when_utc <= ? AND when_utc > ?",
+            (ready, oldest),
+        )
+        rows = await cur.fetchall()
+    saved = 0
+    for sid, code, when_s in rows:
+        when = _parse_ts(when_s)
+        r = await compute_reaction(when)
+        state = 2
+        if r:
+            ld = when.astimezone(LOCAL_TZ).date()
+            await add_event(
+                code,
+                ld.isoformat(),
+                ld.year,
+                round(r["price"], 2),
+                r["direction"],
+                round(r["move"], 1),
+                round(r["otkat"], 1),
+                "auto",
+            )
+            state, saved = 1, saved + 1
+        async with aiosqlite.connect(DB_NAME) as db:
+            await db.execute("UPDATE news_schedule SET recorded = ? WHERE id = ?", (state, sid))
+            await db.commit()
+    return saved
+
+
+async def engine_diagnosis() -> str:
+    now = utc_now()
+    notes = []
+    if now.weekday() >= 5:
+        notes.append("Hozir dam olish kuni: oltin bozori yopiq, avto-signal dushanba 07:00 UTC dan boshlanadi.")
+    elif not (TRADE_START_UTC <= now.hour < TRADE_END_UTC):
+        notes.append(f"Hozir savdo soati emas ({TRADE_START_UTC:02d}:00–{TRADE_END_UTC:02d}:00 UTC).")
+    if not TWELVEDATA_API_KEY and not BARS:
+        notes.append("Narx manbai yo‘q: Railway Variables'ga TWELVEDATA_API_KEY qo‘shing.")
+    elif BARS and not bars_ok(BARS):
+        notes.append("Narx shamlari hali yetarli emas (kamida 40 ta kerak).")
+    if await signal_mode() == "paper":
+        notes.append("Sinov rejimi: signallar faqat sizga keladi, obunachilarga emas (/mode live).")
+    if not notes:
+        return "• Engine tayyor: signal shartlari kutilmoqda."
+    return "• Nega signal yo‘q?\n" + "\n".join("   – " + n for n in notes)
+
+
+# --------------------------------------------------------------------------
+# Obuna (Start / Pro / VIP)
+# --------------------------------------------------------------------------
+_last_subs_tick = -1e9
+
+
+async def paywall_on() -> bool:
+    return (await get_setting("paywall")) == "on"
+
+
+async def plan_price(n: int) -> str:
+    return (await get_setting(f"price_{n}")) or PLANS[n][2]
+
+
+async def active_sub_plans() -> dict[int, int]:
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute(
+            "SELECT user_id, plan FROM subscriptions WHERE expires_at > ?", (utc_now().strftime(TS_FMT),)
+        )
+        return {int(r[0]): int(r[1]) for r in await cur.fetchall()}
+
+
+async def get_sub(uid: int) -> dict | None:
+    async with aiosqlite.connect(DB_NAME) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT * FROM subscriptions WHERE user_id = ?", (uid,))
+        row = await cur.fetchone()
+        return dict(row) if row else None
+
+
+async def is_subscribed(uid: int) -> bool:
+    return uid in await active_sub_plans()
+
+
+async def can_see_signals(uid: int) -> bool:
+    return (not await paywall_on()) or uid in ADMIN_IDS or await is_subscribed(uid)
+
+
+async def broadcast_all_on() -> bool:
+    val = await get_setting("broadcast_all", "on")
+    return (val or "on").strip().lower() != "off"
+
+
+async def get_recipients(kind: str, seq: int = 0) -> list[int]:
+    subs = await get_subscribers()
+    if await broadcast_all_on():
+        return subs
+    if kind not in PAID_KINDS or not await paywall_on():
+        return subs
+    plans = await active_sub_plans()
+    out = []
+    for uid in subs:
+        if uid in ADMIN_IDS or plans.get(uid) in PLANS:
+            out.append(uid)
+    return out
+
+
+async def activate_sub(uid: int, plan: int) -> datetime:
+    now = utc_now()
+    base = now
+    existing = await get_sub(uid)
+    if existing and _parse_ts(existing["expires_at"]) > now:
+        base = _parse_ts(existing["expires_at"])
+    new_exp = base + timedelta(days=PLANS[plan][1])
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute(
+            """
+            INSERT INTO subscriptions (user_id, plan, expires_at, remind) VALUES (?, ?, ?, 0)
+            ON CONFLICT(user_id) DO UPDATE SET plan = excluded.plan, expires_at = excluded.expires_at, remind = 0
+            """,
+            (uid, plan, new_exp.strftime(TS_FMT)),
+        )
+        await db.commit()
+    return new_exp
+
+
+REFERRAL_GOAL = 5
+REFERRAL_BONUS_PLAN = 1
+
+
+async def register_referral(referred_id: int, referrer_id: int) -> bool:
+    if referrer_id <= 0 or referred_id == referrer_id:
+        return False
+    now_s = utc_now().strftime(TS_FMT)
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute(
+            "INSERT OR IGNORE INTO users (user_id, subscribed, created_at) VALUES (?, 1, ?)",
+            (referrer_id, now_s[:16]),
+        )
+        cur = await db.execute("SELECT 1 FROM referrals WHERE referred_id = ?", (referred_id,))
+        if await cur.fetchone():
+            return False
+        await db.execute(
+            "INSERT INTO referrals (referred_id, referrer_id, verified, reward_claimed, created_at) VALUES (?, ?, 1, 0, ?)",
+            (referred_id, referrer_id, now_s),
+        )
+        await db.commit()
+    await maybe_grant_referral_bonus(referrer_id)
+    return True
+
+
+async def maybe_grant_referral_bonus(referrer_id: int) -> bool:
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute(
+            "SELECT COUNT(*) FROM referrals WHERE referrer_id = ? AND verified = 1 AND reward_claimed = 0",
+            (referrer_id,),
+        )
+        cnt = int((await cur.fetchone())[0] or 0)
+        if cnt < REFERRAL_GOAL:
+            return False
+        await db.execute(
+            """
+            UPDATE referrals SET reward_claimed = 1
+            WHERE referred_id IN (
+                SELECT referred_id FROM referrals
+                WHERE referrer_id = ? AND verified = 1 AND reward_claimed = 0
+                ORDER BY created_at ASC LIMIT ?
+            )
+            """,
+            (referrer_id, REFERRAL_GOAL),
+        )
+        await db.commit()
+    exp = await activate_sub(referrer_id, REFERRAL_BONUS_PLAN)
+    try:
+        await bot.send_message(
+            referrer_id,
+            f"🎉 5 ta do‘stingiz tasdiqlandi! Sizga bonus <b>+1 oy Start</b> obunasi berildi ({_fmt_exp(exp.strftime(TS_FMT))} gacha).",
+            parse_mode="HTML",
+        )
+    except Exception:
+        pass
+    return True
+
+
+async def referral_stats(uid: int) -> dict:
+    bot_info = await bot.get_me()
+    uname = bot_info.username or "cpi_news_uz_bot"
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute(
+            "SELECT COUNT(*) FROM referrals WHERE referrer_id = ? AND verified = 1 AND reward_claimed = 0",
+            (uid,),
+        )
+        pending = int((await cur.fetchone())[0] or 0)
+        cur = await db.execute(
+            "SELECT COUNT(*) FROM referrals WHERE referrer_id = ? AND reward_claimed = 1",
+            (uid,),
+        )
+        claimed_rows = int((await cur.fetchone())[0] or 0)
+    return {
+        "link": f"https://t.me/{uname}?start=ref_{uid}",
+        "verified": pending,
+        "goal": REFERRAL_GOAL,
+        "left": max(REFERRAL_GOAL - pending, 0),
+        "bonuses": claimed_rows // REFERRAL_GOAL,
+    }
+
+
+def _fmt_exp(ts: str) -> str:
+    return _parse_ts(ts).astimezone(LOCAL_TZ).strftime("%d.%m.%Y %H:%M")
+
+
+async def sub_status_line(uid: int) -> str:
+    sub = await get_sub(uid)
+    if sub and _parse_ts(sub["expires_at"]) > utc_now():
+        return f"✅ Obunangiz faol: <b>{PLANS[sub['plan']][0]}</b>, {_fmt_exp(sub['expires_at'])} gacha."
+    if sub:
+        return f"⌛ Obuna muddati tugagan ({_fmt_exp(sub['expires_at'])})."
+    return "Hozircha obunangiz yo‘q."
+
+
+async def plans_text(uid: int) -> str:
+    lines = [
+        "💎 <b>Signal obunasi</b>",
+        "",
+        "Obunachilar shu bot ichida avtomatik signallarni (kirish zonasi, SL, TP), kirishdan oldingi ogohlantirishni, "
+        "news signalni va natija xabarlarini (TP olindi, bez ubitka, SL) oladi.",
+        "",
+    ]
+    for n, (name, days, _price, cap) in PLANS.items():
+        lines.append(
+            f"{PLAN_ICON[n]} <b>{name}</b> — {days // 30} oy — {html.escape(await plan_price(n))} · kuniga {cap} tagacha signal"
+        )
+    lines += ["", "📰 News signallar hamma tarifda bor.", "", await sub_status_line(uid)]
+    if not await paywall_on():
+        lines.append("ℹ️ Hozircha signallar hamma uchun ochiq.")
+    if WEBAPP_URL:
+        lines.append("🌐 Qulayroq: mini ilovani oching (tariflar, to‘lov, tarix).")
+    return "\n".join(lines)
+
+
+def plans_kb() -> InlineKeyboardMarkup:
+    rows = []
+    if WEBAPP_URL:
+        rows.append([InlineKeyboardButton(text="🌐 Mini ilovada ochish", web_app=WebAppInfo(url=WEBAPP_URL + "?tab=plans"))])
+    rows.append([InlineKeyboardButton(text=f"{PLAN_ICON[n]} {PLANS[n][0]}", callback_data=f"sub:buy:{n}") for n in PLANS])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def pay_kb(pid: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="✅ Tasdiqlash", callback_data=f"pay:ok:{pid}"),
+                InlineKeyboardButton(text="❌ Rad etish", callback_data=f"pay:no:{pid}"),
+            ]
+        ]
+    )
+
+
+@dp.message(F.text == SUB_LABEL)
+async def sub_menu(message: Message):
+    await send_safe_html(message, await plans_text(message.from_user.id), reply_markup=plans_kb())
+
+
+@dp.message(Command("mysub"))
+async def cmd_mysub(message: Message):
+    await send_safe_html(message, await sub_status_line(message.from_user.id), reply_markup=plans_kb())
+
+
+@dp.callback_query(F.data.startswith("sub:buy:"))
+async def sub_buy(callback: CallbackQuery):
+    await callback.answer()
+    if not callback.message:
+        return
+    try:
+        n = int(callback.data.split(":")[2])
+    except (IndexError, ValueError):
+        return
+    if n not in PLANS:
+        return
+    uid = callback.from_user.id
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute("DELETE FROM payments WHERE user_id = ? AND status = 'wait'", (uid,))
+        await db.execute(
+            "INSERT INTO payments (user_id, plan, status, created_at) VALUES (?, ?, 'wait', ?)",
+            (uid, n, utc_now().strftime(TS_FMT)),
+        )
+        await db.commit()
+    info = await pay_info_text()
+    name, days, _p, cap = PLANS[n]
+    await send_safe_html(
+        callback.message,
+        f"{PLAN_ICON[n]} <b>{name}</b> — {days // 30} oy — {html.escape(await plan_price(n))}\n\n"
+        f"💳 <b>To‘lov:</b>\n{html.escape(info)}\n\n"
+        "To‘lovdan keyin <b>chek skrinshotini</b> shu yerga rasm qilib yuboring. Admin tasdiqlagach obuna faollashadi.",
+    )
+
+
+@dp.message(F.photo)
+async def payment_photo(message: Message):
+    uid = message.from_user.id
+    async with aiosqlite.connect(DB_NAME) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(
+            "SELECT * FROM payments WHERE user_id = ? AND status = 'wait' ORDER BY id DESC LIMIT 1", (uid,)
+        )
+        pay = await cur.fetchone()
+        if pay:
+            file_id = message.photo[-1].file_id
+            await db.execute("UPDATE payments SET status = 'review', file_id = ? WHERE id = ?", (file_id, pay["id"]))
+            await db.commit()
+    if not pay:
+        await send_safe_html(message, "Rasm olindi, lekin to‘lov tanlanmagan. Avval 💎 Obuna bo‘limidan tarifni tanlang.")
+        return
+    if not ADMIN_IDS:
+        await send_safe_html(message, "⚠️ Admin sozlanmagan, to‘lovni tekshirib bo‘lmaydi.")
+        return
+    name, days, _p, _c = PLANS[pay["plan"]]
+    who = getattr(message.from_user, "full_name", "") or str(uid)
+    uname = getattr(message.from_user, "username", None)
+    caption = (
+        f"💳 <b>To‘lov cheki #{pay['id']}</b>\n"
+        f"Foydalanuvchi: {html.escape(who)}{(' @' + html.escape(uname)) if uname else ''} (ID <code>{uid}</code>)\n"
+        f"Tarif: <b>{name}</b> ({days // 30} oy) — {html.escape(await plan_price(pay['plan']))}"
+    )
+    for admin in ADMIN_IDS:
+        try:
+            await bot.send_photo(admin, file_id, caption=caption, parse_mode="HTML", reply_markup=pay_kb(pay["id"]))
+        except Exception:
+            log.exception("Chek adminga yuborilmadi: %s", admin)
+    await send_safe_html(message, "✅ Chek qabul qilindi. Admin tekshirgach obunangiz faollashadi, sizga xabar keladi.")
+
+
+@dp.callback_query(F.data.startswith("pay:"))
+async def pay_decision(callback: CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer("Faqat admin.", show_alert=True)
+        return
+    await callback.answer()
+    try:
+        _, action, pid = callback.data.split(":")
+        pid = int(pid)
+    except ValueError:
+        return
+    async with aiosqlite.connect(DB_NAME) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT * FROM payments WHERE id = ?", (pid,))
+        pay = await cur.fetchone()
+    if not pay or pay["status"] != "review":
+        if callback.message:
+            await callback.message.answer("Bu to‘lov allaqachon ko‘rib chiqilgan yoki topilmadi.")
+        return
+    uid, plan = pay["user_id"], pay["plan"]
+    if action == "ok":
+        exp = await activate_sub(uid, plan)
+        status, note, user_msg = (
+            "ok",
+            f"✅ #{pid} tasdiqlandi, {_fmt_exp(exp.strftime(TS_FMT))} gacha.",
+            f"✅ To‘lov tasdiqlandi! <b>{PLANS[plan][0]}</b> obunangiz {_fmt_exp(exp.strftime(TS_FMT))} gacha faol. "
+            "Signallar avtomatik keladi.",
+        )
+    else:
+        status, note, user_msg = (
+            "no",
+            f"❌ #{pid} rad etildi.",
+            "❌ To‘lov tasdiqlanmadi. Chek aniq ko‘rinishini tekshirib, qayta yuboring yoki admin bilan bog‘laning.",
+        )
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute("UPDATE payments SET status = ? WHERE id = ?", (status, pid))
+        await db.commit()
+    try:
+        await bot.send_message(uid, user_msg, parse_mode="HTML")
+    except Exception:
+        note += " (foydalanuvchiga xabar yuborilmadi)"
+    if callback.message:
+        await callback.message.answer(note)
+
+
+async def subs_tick():
+    global _last_subs_tick
+    if time.monotonic() - _last_subs_tick < 3600:
+        return
+    _last_subs_tick = time.monotonic()
+    now = utc_now()
+    now_s, soon = now.strftime(TS_FMT), (now + timedelta(days=3)).strftime(TS_FMT)
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute("SELECT user_id, expires_at, remind FROM subscriptions")
+        rows = await cur.fetchall()
+    for uid, exp, remind in rows:
+        msg, new = None, remind
+        if exp <= now_s and remind < 2:
+            msg, new = "⌛ Obuna muddatingiz tugadi. Davom ettirish uchun 💎 Obuna bo‘limiga kiring.", 2
+        elif now_s < exp <= soon and remind < 1:
+            msg, new = (
+                f"⏰ Obunangiz {_fmt_exp(exp)} da tugaydi. Uzluksiz signal olish uchun 💎 Obuna bo‘limidan yangilang.",
+                1,
+            )
+        if msg:
+            try:
+                await bot.send_message(uid, msg)
+            except Exception:
+                pass
+            async with aiosqlite.connect(DB_NAME) as db:
+                await db.execute("UPDATE subscriptions SET remind = ? WHERE user_id = ?", (new, uid))
+                await db.commit()
+
+
+async def _admin_only(message: Message) -> bool:
+    if not is_admin(message):
+        await send_safe_html(message, "Bu buyruq faqat admin uchun.")
+        return False
+    return True
+
+
+@dp.message(Command("setprice"))
+async def cmd_setprice(message: Message):
+    if not await _admin_only(message):
+        return
+    parts = (message.text or "").split(maxsplit=2)
+    if len(parts) < 3 or not parts[1].isdigit() or int(parts[1]) not in PLANS:
+        await send_safe_html(message, "Foydalanish: <code>/setprice 1 $14</code> (1=Start, 2=Pro, 3=VIP)")
+        return
+    await set_setting(f"price_{parts[1]}", parts[2].strip()[:40])
+    await send_safe_html(message, f"✅ {PLANS[int(parts[1])][0]} narxi: {html.escape(parts[2].strip()[:40])}")
+
+
+@dp.message(Command("setpay"))
+async def cmd_setpay(message: Message):
+    if not await _admin_only(message):
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2:
+        await send_safe_html(message, "Foydalanish: <code>/setpay Karta: 8600 ... Ism Familiya</code>")
+        return
+    await set_setting("pay_info", parts[1].strip()[:500])
+    await send_safe_html(message, "✅ To‘lov rekvizitlari saqlandi.")
+
+
+@dp.message(Command("paywall"))
+async def cmd_paywall(message: Message):
+    if not await _admin_only(message):
+        return
+    parts = (message.text or "").split()
+    if len(parts) > 1:
+        if parts[1].lower() not in ("on", "off"):
+            await send_safe_html(message, "Foydalanish: <code>/paywall on</code> yoki <code>/paywall off</code>")
+            return
+        await set_setting("paywall", parts[1].lower())
+    on = await paywall_on()
+    await send_safe_html(
+        message,
+        "🔒 <b>Obuna majburiy</b>: signallar faqat faol obunachilarga boradi."
+        if on
+        else "🔓 <b>Obuna majburiy emas</b>: signallar hamma obunachiga boradi.",
+    )
+
+
+@dp.message(Command("grant"))
+async def cmd_grant(message: Message):
+    if not await _admin_only(message):
+        return
+    parts = (message.text or "").split()
+    if len(parts) < 3 or not parts[1].isdigit() or not parts[2].isdigit() or int(parts[2]) not in PLANS:
+        await send_safe_html(message, "Foydalanish: <code>/grant 123456789 2</code> (ID, tarif: 1=Start, 2=Pro, 3=VIP)")
+        return
+    uid, plan = int(parts[1]), int(parts[2])
+    exp = await activate_sub(uid, plan)
+    try:
+        await bot.send_message(
+            uid, f"✅ Sizga <b>{PLANS[plan][0]}</b> obunasi berildi: {_fmt_exp(exp.strftime(TS_FMT))} gacha.", parse_mode="HTML"
+        )
+    except Exception:
+        pass
+    await send_safe_html(message, f"✅ {uid}: {PLANS[plan][0]}, {_fmt_exp(exp.strftime(TS_FMT))} gacha.")
+
+
+@dp.message(Command("revoke"))
+async def cmd_revoke(message: Message):
+    if not await _admin_only(message):
+        return
+    parts = (message.text or "").split()
+    if len(parts) < 2 or not parts[1].isdigit():
+        await send_safe_html(message, "Foydalanish: <code>/revoke 123456789</code>")
+        return
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute("DELETE FROM subscriptions WHERE user_id = ?", (int(parts[1]),))
+        await db.commit()
+    await send_safe_html(message, "🗑 Obuna bekor qilindi." if cur.rowcount else "Bu foydalanuvchining obunasi yo‘q.")
+
+
+@dp.message(Command("subs"))
+async def cmd_subs(message: Message):
+    if not await _admin_only(message):
+        return
+    plans = await active_sub_plans()
+    soon = (utc_now() + timedelta(days=7)).strftime(TS_FMT)
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute(
+            "SELECT COUNT(*) FROM subscriptions WHERE expires_at > ? AND expires_at <= ?",
+            (utc_now().strftime(TS_FMT), soon),
+        )
+        expiring = int((await cur.fetchone())[0])
+        cur = await db.execute("SELECT COUNT(*) FROM payments WHERE status = 'review'")
+        pending = int((await cur.fetchone())[0])
+    by_plan = {n: sum(1 for p in plans.values() if p == n) for n in PLANS}
+    lines = [
+        "💎 <b>Obunachilar</b>",
+        f"• Majburiy obuna: <b>{'YOQILGAN' if await paywall_on() else 'o‘chiq'}</b>",
+        f"• Faol obunalar: <b>{len(plans)}</b> (" + ", ".join(f"{PLANS[n][0]}: {c}" for n, c in by_plan.items()) + ")",
+        f"• 7 kun ichida tugaydi: {expiring}",
+        f"• Tekshirilmagan cheklar: {pending}",
+    ]
+    for n in PLANS:
+        lines.append(f"• {PLANS[n][0]} narxi: {html.escape(await plan_price(n))}")
+    await send_safe_html(message, "\n".join(lines))
+
+
+async def admin_menu_text() -> str:
+    all_on = await broadcast_all_on()
+    mode = await signal_mode()
+    pw = await paywall_on()
+    subs_n = len(await get_subscribers())
+    active_n = len(await active_sub_plans())
+    return (
+        "🛠 <b>Admin menyusi</b>\n\n"
+        f"• Barchaga signal: <b>{'🟢 YONIQ' if all_on else '🔴 O‘CHIQ'}</b>\n"
+        f"• Signal rejimi: <b>{'🟢 JONLI' if mode == 'live' else '🧪 SINOV'}</b>\n"
+        f"• Obuna filtri (paywall): <b>{'🔒 YONIQ' if pw else '🔓 O‘CHIQ'}</b>\n"
+        f"• Jami obunachi: <b>{subs_n}</b> | Faol tarif: <b>{active_n}</b>"
+    )
+
+
+async def admin_menu_kb() -> InlineKeyboardMarkup:
+    all_on = await broadcast_all_on()
+    mode = await signal_mode()
+    pw = await paywall_on()
+    all_btn = "🔴 Barchaga signalni o‘chirish" if all_on else "🟢 Barchaga signalni yoqish"
+    mode_btn = "🧪 Sinov rejimiga o‘tish" if mode == "live" else "🟢 Jonli rejimga o‘tish"
+    pw_btn = "🔓 Obuna filtrini o‘chirish" if pw else "🔒 Obuna filtrini yoqish"
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=all_btn, callback_data="adm:toggle_all")],
+            [InlineKeyboardButton(text=mode_btn, callback_data="adm:toggle_mode")],
+            [InlineKeyboardButton(text=pw_btn, callback_data="adm:toggle_paywall")],
+            [InlineKeyboardButton(text="🔄 Yangilash", callback_data="adm:refresh")],
+        ]
+    )
+
+
+@dp.message(Command("admin"))
+async def cmd_admin(message: Message):
+    if not await _admin_only(message):
+        return
+    await send_safe_html(message, await admin_menu_text(), reply_markup=await admin_menu_kb())
+
+
+@dp.callback_query(F.data.startswith("adm:"))
+async def admin_menu_cb(callback: CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer("Faqat admin.", show_alert=True)
+        return
+    action = callback.data.split(":", 1)[1]
+    if action == "toggle_all":
+        new_val = "off" if await broadcast_all_on() else "on"
+        await set_setting("broadcast_all", new_val)
+        await callback.answer("Barchaga signal O‘CHIRILDI" if new_val == "off" else "Barchaga signal YOQILDI")
+    elif action == "toggle_mode":
+        new_val = "paper" if await signal_mode() == "live" else "live"
+        await set_setting("mode", new_val)
+        await callback.answer("Sinov rejimi yoqildi" if new_val == "paper" else "Jonli rejim yoqildi")
+    elif action == "toggle_paywall":
+        new_val = "off" if await paywall_on() else "on"
+        await set_setting("paywall", new_val)
+        await callback.answer("Obuna filtri O‘CHIRILDI" if new_val == "off" else "Obuna filtri YOQILDI")
+    else:
+        await callback.answer("Yangilandi")
+    if callback.message:
+        await edit_or_send(callback.message, await admin_menu_text(), await admin_menu_kb())
+
+
+# --------------------------------------------------------------------------
+# Mini ilova
+# --------------------------------------------------------------------------
+MINIAPP_HTML = r'''<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>XAU/USD Signal</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:#0a0a0c;--card:#141519;--line:#24262d;--text:#f3f4f6;--mute:#8b909c;--green:#34d27b;--red:#f0605d;--gold:#f5c542}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+button{font-family:inherit}
+html,body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+body{padding-bottom:calc(84px + env(safe-area-inset-bottom))}
+header{padding:20px 18px 4px}
+h1{margin:0;font-size:27px;letter-spacing:-.3px}
+h2{margin:6px 0 4px;font-size:22px}
+.mute{color:var(--mute)}
+.small{font-size:13px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:22px;padding:16px;margin:12px 14px}
+.hero{background:linear-gradient(160deg,#1b1c22 0%,#0f1014 60%);position:relative;overflow:hidden}
+.hero:after{content:"";position:absolute;right:-40px;top:-40px;width:150px;height:150px;border-radius:50%;background:radial-gradient(circle,rgba(245,197,66,.25),transparent 70%)}
+.tag{display:inline-block;background:#e9eaee;color:#111;font-weight:600;font-size:12px;border-radius:999px;padding:4px 10px}
+.ok{border-color:#1f5a3a;background:#0f1d15}
+.row{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+.pn{font-size:20px;font-weight:700}
+.price{font-size:24px;font-weight:700;color:var(--gold);white-space:nowrap}
+ul{margin:12px 0 0;padding-left:18px;color:#cfd2da}
+li{margin:3px 0}
+.btn{width:100%;margin-top:14px;padding:14px;border-radius:16px;border:0;background:#fff;color:#000;font-weight:700;font-size:16px}
+.btn.ghost{background:transparent;border:1px solid var(--line);color:var(--text)}
+pre{white-space:pre-wrap;word-break:break-word;background:#0c0d10;border:1px solid var(--line);border-radius:14px;padding:12px;margin:10px 0;font:14px/1.4 ui-monospace,Menlo,Consolas,monospace}
+.chips{display:flex;gap:8px;overflow-x:auto;padding:8px 14px 2px;scrollbar-width:none}
+.chips::-webkit-scrollbar{display:none}
+.chip{flex:none;padding:8px 14px;border-radius:999px;background:var(--card);border:1px solid var(--line);color:var(--mute);font:inherit;font-size:14px}
+.chip.on{background:#fff;color:#000;border-color:#fff;font-weight:600}
+.seg{display:flex;gap:8px;padding:8px 14px 0}
+.seg .chip{flex:1;text-align:center}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:10px 14px 0}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:12px}
+.stat b{display:block;font-size:21px;margin-top:2px}
+.r1{display:flex;justify-content:space-between;gap:8px}
+.up{color:var(--green);font-weight:700}
+.dn{color:var(--red);font-weight:700}
+.item{padding:12px 14px;margin:8px 14px}
+nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:rgba(13,14,17,.94);border-top:1px solid var(--line);padding:8px 6px calc(8px + env(safe-area-inset-bottom));backdrop-filter:blur(12px)}
+nav button{flex:1;background:none;border:0;color:var(--mute);font:inherit;font-size:11px;display:flex;flex-direction:column;align-items:center;gap:3px;padding:4px}
+nav button.on{color:var(--text)}
+nav .ico{font-size:22px}
+</style>
+</head>
+<body>
+<header><h1 id="title">XAU/USD Signal</h1><div class="mute" id="subtitle">Obuna va yangiliklar tarixi</div></header>
+<main id="view"></main>
+<nav>
+  <button data-tab="plans" class="on"><span class="ico">💎</span>Obuna</button>
+  <button data-tab="history"><span class="ico">📜</span>Tarix</button>
+  <button data-tab="referral"><span class="ico">👥</span>Referal</button>
+  <button data-tab="profile"><span class="ico">👤</span>Profil</button>
+</nav>
+<script>
+(function(){
+"use strict";
+var tg = window.Telegram && window.Telegram.WebApp;
+if (tg) { try { tg.ready(); tg.expand(); tg.setHeaderColor("#0a0a0c"); tg.setBackgroundColor("#0a0a0c"); } catch(e) {} }
+var INIT = tg ? (tg.initData || "") : "";
+var view = document.getElementById("view");
+var NEWS = [["all","Hammasi"],["CPI","CPI"],["NFP","NFP"],["FOMC","FOMC"],["PPI","PPI"],["CORE_CPI","Core CPI"],["GDP","GDP"]];
+var st = {tab:"plans", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, err:null};
+
+function esc(s){ return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
+function toast(m){ if (tg && tg.showAlert) { tg.showAlert(m); } else { alert(m); } }
+
+function api(path, body){
+  return fetch(path, {method:"POST", headers:{"Content-Type":"application/json","X-Init-Data":INIT}, body:JSON.stringify(body || {})})
+    .then(function(r){ return r.json().catch(function(){ return {}; }).then(function(j){
+      if (!r.ok || j.ok === false) { throw new Error(j.error || ("Xato " + r.status)); }
+      return j;
+    }); });
+}
+
+function setTab(t){
+  st.tab = t; st.err = null;
+  Array.prototype.forEach.call(document.querySelectorAll("nav button"), function(b){ b.classList.toggle("on", b.getAttribute("data-tab") === t); });
+  document.getElementById("title").textContent = t === "history" ? "XAU/USD Tarix" : (t === "referral" ? "Referal dasturi" : "XAU/USD Signal");
+  document.getElementById("subtitle").textContent = t === "plans" ? "Signal obunasi" : (t === "history" ? "Yangiliklardan keyin narx harakati" : (t === "referral" ? "5 ta do‘st = +1 oy Start bonus" : "Mening obunam"));
+  if (t === "history") { loadHistory(); } else if (t === "referral") { loadReferral(); } else { loadPlans(); }
+  window.scrollTo(0, 0);
+}
+
+function loading(){ view.innerHTML = '<div class="card mute">Yuklanmoqda…</div>'; }
+function errorCard(msg){ view.innerHTML = '<div class="card"><b>Xatolik</b><p class="mute">' + esc(msg) + '</p><button class="btn ghost" data-retry="1">Qayta urinish</button></div>'; }
+
+function loadPlans(){
+  loading();
+  api("/api/plans").then(function(d){ st.plans = d; render(); }).catch(function(e){ errorCard(e.message); });
+}
+function loadHistory(){
+  loading();
+  api("/api/history", {code: st.code, years: st.years}).then(function(d){ st.hist = d; render(); }).catch(function(e){ errorCard(e.message); });
+}
+function loadReferral(){
+  loading();
+  api("/api/referral").then(function(d){ st.ref = d.referral; render(); }).catch(function(e){ errorCard(e.message); });
+}
+
+function statusCard(d){
+  if (d.status.active) {
+    return '<div class="card ok">✅ Faol obuna: <b>' + esc(d.status.plan) + '</b><br><span class="mute">' + esc(d.status.expires) + ' gacha · ' + esc(d.status.days_left) + ' kun qoldi</span></div>';
+  }
+  return '<div class="card"><span class="mute">Hozircha faol obunangiz yo‘q.</span></div>';
+}
+
+function renderPlans(){
+  var d = st.plans, h = "";
+  h += '<div class="card hero"><span class="tag">Signal obunasi</span><h2>Avtomatik signallar</h2><div class="mute">Kirish zonasi, SL va TP, kirishdan oldingi ogohlantirish, news signal va natija xabarlari: hammasi shu bot ichida.</div></div>';
+  h += statusCard(d);
+  d.plans.forEach(function(p){
+    h += '<div class="card"><div class="row"><div><div class="pn">' + esc(p.icon) + ' ' + esc(p.name) + '</div><div class="mute">' + esc(Math.round(p.days / 30)) + ' oy · kuniga ' + esc(p.cap) + ' tagacha signal</div></div><div class="price">' + esc(p.price) + '</div></div>'
+      + '<ul><li>Avtomatik BUY/SELL signallar</li><li>Kirish zonasi, SL, TP1 / TP2 / TP3</li><li>News signal hamma tarifda</li></ul>'
+      + '<button class="btn" data-buy="' + esc(p.id) + '">Obuna bo‘lish</button></div>';
+  });
+  if (!d.paywall) { h += '<div class="card mute small">Hozircha signallar hamma uchun ochiq.</div>'; }
+  if (st.pay) {
+    h += '<div class="card" id="paybox"><b>💳 To‘lov: ' + esc(st.pay.plan) + ' (' + esc(st.pay.price) + ')</b><pre>' + esc(st.pay.pay_info) + '</pre>'
+      + '<div class="mute small">To‘lovdan keyin <b>chek skrinshotini botga rasm qilib yuboring</b>. Admin tasdiqlagach obuna faollashadi.</div>'
+      + '<button class="btn" data-close="1">Botga qaytish</button></div>';
+  }
+  view.innerHTML = h;
+  if (st.pay) { var pb = document.getElementById("paybox"); if (pb && pb.scrollIntoView) { pb.scrollIntoView({behavior:"smooth", block:"center"}); } }
+}
+
+function renderHistory(){
+  var d = st.hist, h = "", i;
+  h += '<div class="chips">';
+  NEWS.forEach(function(n){ h += '<button class="chip' + (st.code === n[0] ? ' on' : '') + '" data-code="' + esc(n[0]) + '">' + esc(n[1]) + '</button>'; });
+  h += '</div><div class="seg"><button class="chip' + (st.years === 1 ? ' on' : '') + '" data-years="1">1 yil</button><button class="chip' + (st.years === 5 ? ' on' : '') + '" data-years="5">5 yil</button></div>';
+  if (!d.rows.length) {
+    h += '<div class="card"><b>Hozircha real yozuv yo‘q</b><p class="mute">Bot har bir muhim USD yangiligidan keyin narx harakatini (yurish va otkat, pip) avtomatik yozib boradi. Raqamlar to‘qib chiqarilmaydi: faqat haqiqiy yozuvlar ko‘rsatiladi.</p></div>';
+    view.innerHTML = h; return;
+  }
+  var s = d.summary;
+  h += '<div class="grid">'
+    + '<div class="stat"><span class="mute small">Yozuvlar</span><b>' + esc(s.n) + '</b></div>'
+    + '<div class="stat"><span class="mute small">O‘rtacha yurish</span><b>' + esc(s.avg_move) + ' pip</b></div>'
+    + '<div class="stat"><span class="mute small">O‘rtacha otkat</span><b>' + esc(s.avg_otkat) + ' pip</b></div>'
+    + '<div class="stat"><span class="mute small">Yo‘nalish ▲ / ▼</span><b>' + esc(s.up) + ' / ' + esc(s.dn) + '</b></div></div>';
+  h += '<div class="card" style="margin-top:12px"><button class="btn" style="margin-top:0" data-pdf="1">📄 PDF ni chatga yuborish</button></div>';
+  var rows = d.rows.slice(0, 100);
+  for (i = 0; i < rows.length; i++) {
+    var r = rows[i];
+    h += '<div class="card item"><div class="r1"><span>' + esc(r.date) + ' · <b>' + esc(r.label) + '</b></span><span class="' + (r.dir === "▲" ? "up" : "dn") + '">' + esc(r.dir) + ' ' + esc(r.move) + ' pip</span></div>'
+      + '<div class="mute small">' + esc(r.price) + ' → ' + esc(r.peak) + ' → ' + esc(r.back) + ' · otkat ' + esc(r.otkat) + ' pip (' + esc(r.pct) + ')</div></div>';
+  }
+  if (d.rows.length > 100) { h += '<div class="mute small" style="padding:6px 20px">Yana ' + esc(d.rows.length - 100) + ' ta yozuv PDF da.</div>'; }
+  view.innerHTML = h;
+}
+
+function renderProfile(){
+  var d = st.plans, h = statusCard(d);
+  h += '<div class="card"><b>Qanday ishlaydi</b><ul><li>Tarifni tanlang va to‘lovni amalga oshiring.</li><li>Chek skrinshotini botga yuboring.</li><li>Admin tasdiqlagach signallar avtomatik keladi.</li></ul></div>';
+  h += '<div class="card"><button class="btn" style="margin-top:0" data-close="1">Botga qaytish</button></div>';
+  view.innerHTML = h;
+}
+
+function renderReferral(){
+  var r = st.ref, h = "";
+  h += '<div class="card hero"><span class="tag">Bonus</span><h2>5 ta do‘st = +1 oy Start</h2><div class="mute">Faqat server/baza orqali tasdiqlangan yangi foydalanuvchilar hisoblanadi. O‘z-o‘zini taklif qilish yoki yolg‘on ma’lumot o‘tmaydi.</div></div>';
+  h += '<div class="grid">'
+    + '<div class="stat"><span class="mute small">Tasdiqlangan</span><b>' + esc(r.verified) + ' / ' + esc(r.goal) + '</b></div>'
+    + '<div class="stat"><span class="mute small">Qolgan</span><b>' + esc(r.left) + ' ta</b></div>'
+    + '<div class="stat"><span class="mute small">Olingan bonus</span><b>' + esc(r.bonuses) + ' oy</b></div>'
+    + '<div class="stat"><span class="mute small">Tarif</span><b>Start</b></div></div>';
+  h += '<div class="card"><b>Sizning referal havolangiz</b><pre>' + esc(r.link) + '</pre>'
+    + '<button class="btn" data-copy="' + esc(r.link) + '">📋 Havolani nusxalash</button></div>';
+  view.innerHTML = h;
+}
+
+function render(){
+  if (st.tab === "plans" && st.plans) { renderPlans(); }
+  else if (st.tab === "history" && st.hist) { renderHistory(); }
+  else if (st.tab === "referral" && st.ref) { renderReferral(); }
+  else if (st.tab === "profile" && st.plans) { renderProfile(); }
+}
+
+document.addEventListener("click", function(e){
+  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry]");
+  if (!t) { return; }
+  if (t.hasAttribute("data-tab")) { setTab(t.getAttribute("data-tab")); }
+  else if (t.hasAttribute("data-buy")) {
+    t.disabled = true;
+    api("/api/subscribe", {plan: parseInt(t.getAttribute("data-buy"), 10)}).then(function(r){ st.pay = r; renderPlans(); }).catch(function(err){ t.disabled = false; toast(err.message); });
+  }
+  else if (t.hasAttribute("data-code")) { st.code = t.getAttribute("data-code"); loadHistory(); }
+  else if (t.hasAttribute("data-years")) { st.years = parseInt(t.getAttribute("data-years"), 10); loadHistory(); }
+  else if (t.hasAttribute("data-pdf")) {
+    t.disabled = true;
+    api("/api/send_pdf", {code: st.code, years: st.years}).then(function(){ t.disabled = false; toast("PDF chatga yuborildi ✅"); }).catch(function(err){ t.disabled = false; toast(err.message); });
+  }
+  else if (t.hasAttribute("data-copy")) {
+    var link = t.getAttribute("data-copy");
+    if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(link).then(function(){ toast("Havola nusxalandi ✅"); }).catch(function(){ toast(link); }); } else { toast(link); }
+  }
+  else if (t.hasAttribute("data-close")) { if (tg && tg.close) { tg.close(); } }
+  else if (t.hasAttribute("data-retry")) { setTab(st.tab); }
+});
+
+if (!INIT) {
+  view.innerHTML = '<div class="card"><b>Telegram ichida oching</b><p class="mute">Bu sahifa faqat Telegram bot ichida ishlaydi. Botda 💎 Obuna tugmasini bosing.</p></div>';
+} else {
+  var want = new URLSearchParams(window.location.search).get("tab");
+  setTab(want === "history" || want === "profile" || want === "referral" ? want : "plans");
+}
+})();
+</script>
+</body>
+</html>
+'''
+
+
+async def pay_info_text() -> str:
+    return (
+        (await get_setting("pay_info"))
+        or PAY_DETAILS_ENV
+        or "To‘lov rekvizitlari hali kiritilmagan. Admin bilan bog‘laning."
+    )
+
+
+def validate_init_data(init_data: str, token: str, max_age: int = 86400) -> dict | None:
+    from urllib.parse import parse_qsl
+
+    try:
+        data = dict(parse_qsl(init_data, keep_blank_values=True))
+    except Exception:
+        return None
+    given = data.pop("hash", None)
+    if not given:
+        return None
+    check = "\n".join(f"{k}={v}" for k, v in sorted(data.items()))
+    secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
+    calc = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(calc, given):
+        return None
+    try:
+        if time.time() - int(data.get("auth_date", "0")) > max_age:
+            return None
+        user = json.loads(data.get("user", "{}"))
+    except (ValueError, TypeError):
+        return None
+    return user if isinstance(user, dict) and "id" in user else None
+
+
+def _api_json(data: dict, status: int = 200):
+    return web.json_response(data, status=status)
+
+
+async def _api_user(request) -> dict | None:
+    init = request.headers.get("X-Init-Data", "")
+    return validate_init_data(init, BOT_TOKEN) if init else None
+
+
+async def _api_body(request) -> dict:
+    try:
+        b = await request.json()
+        return b if isinstance(b, dict) else {}
+    except Exception:
+        return {}
+
+
+async def miniapp_page(request):
+    return web.Response(text=MINIAPP_HTML, content_type="text/html", headers={"Cache-Control": "no-store"})
+
+
+async def api_plans(request):
+    user = await _api_user(request)
+    if not user:
+        return _api_json({"ok": False, "error": "Telegram orqali oching"}, 401)
+    uid = int(user["id"])
+    plans = [
+        {"id": n, "name": name, "days": days, "price": await plan_price(n), "cap": cap, "icon": PLAN_ICON[n]}
+        for n, (name, days, _p, cap) in PLANS.items()
+    ]
+    status = {"active": False, "plan": None, "expires": None, "days_left": None}
+    sub = await get_sub(uid)
+    if sub and _parse_ts(sub["expires_at"]) > utc_now():
+        left = (_parse_ts(sub["expires_at"]) - utc_now()).total_seconds() / 86400
+        status = {
+            "active": True,
+            "plan": PLANS[sub["plan"]][0],
+            "expires": _fmt_exp(sub["expires_at"]),
+            "days_left": max(int(left + 0.999), 0),
+        }
+    return _api_json({"ok": True, "paywall": await paywall_on(), "plans": plans, "status": status})
+
+
+async def api_subscribe(request):
+    user = await _api_user(request)
+    if not user:
+        return _api_json({"ok": False, "error": "Telegram orqali oching"}, 401)
+    body = await _api_body(request)
+    try:
+        n = int(body.get("plan"))
+    except (TypeError, ValueError):
+        n = 0
+    if n not in PLANS:
+        return _api_json({"ok": False, "error": "Noto‘g‘ri tarif"}, 400)
+    uid = int(user["id"])
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute("DELETE FROM payments WHERE user_id = ? AND status = 'wait'", (uid,))
+        await db.execute(
+            "INSERT INTO payments (user_id, plan, status, created_at) VALUES (?, ?, 'wait', ?)",
+            (uid, n, utc_now().strftime(TS_FMT)),
+        )
+        await db.commit()
+    return _api_json({"ok": True, "plan": PLANS[n][0], "price": await plan_price(n), "pay_info": await pay_info_text()})
+
+
+async def _history_payload(code: str, years: int) -> list[dict]:
+    codes = [c for c, _ in NEWS_TYPES] if code == "all" else [code]
+    out = []
+    for c in codes:
+        for r in await history_rows_since(c, 365 * years):
+            peak, back = row_levels(r)
+            out.append(
+                {
+                    "date": r["event_date"],
+                    "code": c,
+                    "label": plain_label(c),
+                    "price": f"{r['price']:.2f}",
+                    "dir": r["direction"],
+                    "peak": f"{peak:.2f}",
+                    "back": f"{back:.2f}",
+                    "move": f"{r['move_pts']:.0f}",
+                    "otkat": f"{r['otkat_pts']:.0f}",
+                    "pct": f"{r['otkat_pts'] / r['move_pts'] * 100:.0f}%" if r["move_pts"] > 0 else "–",
+                    "_move": r["move_pts"],
+                    "_otkat": r["otkat_pts"],
+                }
+            )
+    out.sort(key=lambda x: x["date"], reverse=True)
+    return out[:300]
+
+
+def _parse_hist_args(body: dict) -> tuple[str, int] | None:
+    code = str(body.get("code", "all"))
+    code = "all" if code.lower() == "all" else code.upper()
+    try:
+        years = int(body.get("years", 1))
+    except (TypeError, ValueError):
+        return None
+    if (code != "all" and code not in VALID_CODES) or years not in (1, 5):
+        return None
+    return code, years
+
+
+async def api_history(request):
+    user = await _api_user(request)
+    if not user:
+        return _api_json({"ok": False, "error": "Telegram orqali oching"}, 401)
+    args = _parse_hist_args(await _api_body(request))
+    if not args:
+        return _api_json({"ok": False, "error": "Noto‘g‘ri so‘rov"}, 400)
+    rows = await _history_payload(*args)
+    n = len(rows)
+    am = sum(r["_move"] for r in rows) / n if n else 0.0
+    ao = sum(r["_otkat"] for r in rows) / n if n else 0.0
+    up = sum(1 for r in rows if r["dir"] == "▲")
+    for r in rows:
+        del r["_move"], r["_otkat"]
+    return _api_json(
+        {
+            "ok": True,
+            "rows": rows,
+            "summary": {"n": n, "avg_move": f"{am:.0f}", "avg_otkat": f"{ao:.0f}", "up": up, "dn": n - up},
+        }
+    )
+
+
+async def api_send_pdf(request):
+    user = await _api_user(request)
+    if not user:
+        return _api_json({"ok": False, "error": "Telegram orqali oching"}, 401)
+    args = _parse_hist_args(await _api_body(request))
+    if not args:
+        return _api_json({"ok": False, "error": "Noto‘g‘ri so‘rov"}, 400)
+    code, years = args
+    uid = int(user["id"])
+    wait_s = render_cooldown(uid)
+    if wait_s:
+        return _api_json({"ok": False, "error": f"{wait_s} soniyadan keyin qayta urinib ko‘ring"}, 429)
+    groups = []
+    for c in ([k for k, _ in NEWS_TYPES] if code == "all" else [code]):
+        rows = await history_rows_since(c, 365 * years)
+        if not rows:
+            rows = await get_events(c, years_back=None, limit=500)
+        if rows:
+            groups.append((c, plain_label(c), rows))
+    if not groups:
+        return _api_json({"ok": False, "error": "Hozircha real yozuv yo‘q"}, 404)
+    try:
+        async with _render_lock:
+            pdf = await asyncio.to_thread(
+                render_history_pdf, groups, f"{years} yil", local_now().strftime("%d.%m.%Y %H:%M")
+            )
+        total = sum(len(r) for _, _, r in groups)
+        await bot.send_document(
+            uid,
+            BufferedInputFile(pdf, filename=f"yangiliklar_tarixi_{code.lower()}_{years}yil.pdf"),
+            caption=f"📄 Yangiliklar tarixi · {years} yil · {total} ta real yozuv",
+        )
+    except Exception:
+        log.exception("Mini ilova PDF yuborilmadi")
+        return _api_json({"ok": False, "error": "PDF yuborib bo‘lmadi"}, 500)
+    return _api_json({"ok": True})
+
+
+async def api_referral(request):
+    user = await _api_user(request)
+    if not user:
+        return _api_json({"ok": False, "error": "Telegram orqali oching"}, 401)
+    return _api_json({"ok": True, "referral": await referral_stats(int(user["id"]))})
+
+
+async def setup_menu_button():
+    if not WEBAPP_URL:
+        return
+    try:
+        await bot.set_chat_menu_button(
+            menu_button=MenuButtonWebApp(text="🌐 Ilova", web_app=WebAppInfo(url=WEBAPP_URL))
+        )
+    except Exception:
+        log.exception("Mini ilova tugmasi o'rnatilmadi")
+
+
+# --------------------------------------------------------------------------
+# Savol-javob (AI)
+# --------------------------------------------------------------------------
+def cooldown_left(user_id: int, seconds: int = 10) -> int:
+    now = time.monotonic()
+    last = _last_ai.get(user_id, 0.0)
+    if now - last < seconds:
+        return int(seconds - (now - last)) + 1
+    _last_ai[user_id] = now
+    return 0
+
+
+async def ask_question(question: str, rows: list[dict]) -> str:
+    prompt = (
+        "Siz XAU/USD va makro yangiliklar (CPI, NFP, FOMC, PPI, CORE_CPI, GDP) bo‘yicha yordamchisiz. "
+        "Javobni o‘zbek tilida, yulduzcha (**) ishlatmasdan yozing. "
+        "O‘zingizdan yangi BUY/SELL signal chiqarmang: signal uchun foydalanuvchiga "
+        "'🔮 Yangilik Taxmini (AI)' tugmasini bosishni ayting.\n"
+        f"Oxirgi tarixiy yozuvlar:\n{_rows_summary(rows, 15)}\n\n"
+        f"Foydalanuvchi savoli: {question}\n"
+        "Qisqa, aniq javob bering. Oxirida qisqa risk eslatmasi bering."
+    )
+    raw = await _run_gemini(prompt, temperature=0.3)
+    if not raw:
+        if _client is None:
+            return "⚠️ AI hozircha sozlanmagan (GEMINI_API_KEY yo‘q)."
+        return "⚠️ AI hozir javob bera olmadi, birozdan keyin qayta urinib ko‘ring."
+    return to_safe_html(raw)
+
+
+# --------------------------------------------------------------------------
+# Telegram: menyu va handlerlar
+# --------------------------------------------------------------------------
+main_menu = ReplyKeyboardMarkup(
+    keyboard=[
+        [KeyboardButton(text=GOLD_LABEL), KeyboardButton(text=REPORT_LABEL)],
+        [KeyboardButton(text=NEWS_LABEL), KeyboardButton(text=SUB_LABEL)],
+    ],
+    resize_keyboard=True,
+    input_field_placeholder="Bo‘limni tanlang yoki savol yozing",
+)
+
+NEWS_HELP = {
+    "CPI": "AQShda narxlar qanchalik oshgani (inflyatsiya).",
+    "NFP": "AQShda oyiga nechta yangi ish o‘rni ochilgani (mehnat bozori).",
+    "FOMC": "AQSh markaziy bankining foiz stavkasi qarori.",
+    "PPI": "Ishlab chiqaruvchilar narxlari o‘zgarishi.",
+    "CORE_CPI": "Oziq-ovqat va yo
