@@ -185,7 +185,9 @@ def split_text(text: str, limit: int = 3800) -> list[str]:
     return parts or [""]
 
 
-async def send_safe_html(target: Message, text: str, reply_markup=None):
+async def send_safe_html(target: Message = None, text: str = "", reply_markup=None, message: Message = None):
+    if target is None:
+        target = message
     for i, part in enumerate(split_text(text)):
         markup = reply_markup if i == 0 else None
         try:
