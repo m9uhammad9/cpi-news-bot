@@ -1,4 +1,5 @@
 import html
+import logging
 import re
 import time
 
@@ -6,7 +7,9 @@ import aiosqlite
 from aiogram import Bot, Dispatcher, F
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-SUPPORT_LABEL = "💬 Admin bilan bog‘lanish"
+logger = logging.getLogger("xauusd-bot.support")
+
+SUPPORT_LABEL = "Admin bilan bog‘lanish"
 SUPPORT_ASK_CB = "sup:ask"
 SUPPORT_TTL_SEC = 900  # 15 daqiqa savol kutish rejimi
 
@@ -32,12 +35,16 @@ def _extract_reply_target_uid(msg: Message | None) -> int | None:
 
 
 async def _has_pending_payment_photo(db_path: str, uid: int) -> bool:
-    async with aiosqlite.connect(db_path) as db:
-        cur = await db.execute(
-            "SELECT 1 FROM payments WHERE user_id = ? AND status = 'wait' LIMIT 1",
-            (uid,),
-        )
-        return (await cur.fetchone()) is not None
+    try:
+        async with aiosqlite.connect(db_path) as db:
+            cur = await db.execute(
+                "SELECT 1 FROM payments WHERE user_id = ? AND status = 'wait' LIMIT 1",
+                (uid,),
+            )
+            return (await cur.fetchone()) is not None
+    except Exception as exc:
+        logger.warning("PENDING_PAYMENT_CHECK_FAIL uid=%s err=%s", uid, exc)
+        return False
 
 
 def register_support_handlers(
@@ -48,7 +55,7 @@ def register_support_handlers(
     send_safe_html,
     qa_handler,
 ) -> None:
-    @dp.message(F.text == SUPPORT_LABEL)
+    @dp.message(F.text.contains(SUPPORT_LABEL))
     async def support_menu(message: Message):
         if not message.from_user:
             return
@@ -98,7 +105,8 @@ def register_support_handlers(
             else:
                 await bot.copy_message(target_uid, message.chat.id, message.message_id)
             await send_safe_html(message, f"✅ Javob yuborildi (ID <code>{target_uid}</code>).")
-        except Exception:
+        except Exception as exc:
+            logger.error("ADMIN_REPLY_FAIL target=%s err=%s", target_uid, exc)
             await send_safe_html(message, "⚠️ Mijozga javob yuborib bo‘lmadi.")
 
     @dp.message(F.text | F.photo)
@@ -106,9 +114,6 @@ def register_support_handlers(
         if not message.from_user:
             return
         uid = message.from_user.id
-
-        if message.photo and await _has_pending_payment_photo(db_path, uid):
-            raise RuntimeError("pass_to_payment")
 
         exp = _support_waiting.get(uid, 0.0)
         if time.monotonic() < exp:
@@ -120,6 +125,7 @@ def register_support_handlers(
             uname = f" @{html.escape(message.from_user.username)}" if message.from_user.username else ""
             header = f"💬 <b>Mijoz murojaati</b> · {who}{uname} · ID <code>{uid}</code>"
             sent_ok = 0
+            last_err = ""
             for admin_id in admin_ids:
                 try:
                     if message.photo:
@@ -132,8 +138,9 @@ def register_support_handlers(
                             parse_mode="HTML",
                         )
                     sent_ok += 1
-                except Exception:
-                    pass
+                except Exception as exc:
+                    last_err = str(exc)
+                    logger.error("ADMIN_SEND_FAIL admin_id=%s err=%s", admin_id, exc)
             if sent_ok:
                 await send_safe_html(message, "✅ Xabaringiz adminga yuborildi. Javob shu botga keladi.")
             else:
@@ -141,6 +148,9 @@ def register_support_handlers(
                     message,
                     "⚠️ Adminga yuborib bo‘lmadi (admin ID’si botda /start bosganini tekshiring).",
                 )
+            return
+
+        if message.photo and await _has_pending_payment_photo(db_path, uid):
             return
 
         await qa_handler(message)
