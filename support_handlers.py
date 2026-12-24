@@ -16,6 +16,10 @@ SUPPORT_TTL_SEC = 900  # 15 daqiqa savol kutish rejimi
 _support_waiting: dict[int, float] = {}
 
 
+def is_support_waiting(uid: int) -> bool:
+    return time.monotonic() < _support_waiting.get(uid, 0.0)
+
+
 def support_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[

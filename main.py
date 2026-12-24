@@ -15,7 +15,8 @@ import aiosqlite
 import aiohttp
 from aiohttp import web
 from aiogram import BaseMiddleware, Bot, Dispatcher, F
-from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
+from aiogram.dispatcher.event.bases import SkipHandler
+from aiogram.exceptions import TelegramForbiddenError, TelegramNetworkError, TelegramRetryAfter
 from aiogram.filters import Command, CommandStart
 from aiogram.types import (
     BufferedInputFile,
@@ -33,7 +34,7 @@ from aiogram.types import (
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
-from support_handlers import register_support_handlers
+from support_handlers import is_support_waiting, register_support_handlers
 
 load_dotenv()
 logging.basicConfig(
@@ -128,6 +129,21 @@ BIAS_EDGE = 0.2
 FAKE_RATIO = 0.6
 
 bot = Bot(token=BOT_TOKEN)
+
+
+@bot.session.middleware
+async def retry_connect_errors(make_request, bot_, method):
+    """api.telegram.org ulanishni uzib qo‘ysa qayta urinadi.
+
+    Faqat ulanish o‘rnatilmagan holat (so‘rov ketmagan), shuning uchun xabar ikki marta bormaydi.
+    """
+    for attempt in range(3):
+        try:
+            return await make_request(bot_, method)
+        except TelegramNetworkError as exc:
+            if "ClientConnectorError" not in str(exc) or attempt == 2:
+                raise
+            await asyncio.sleep(attempt + 1)
 dp = Dispatcher()
 _client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 _signal_locks = {code: asyncio.Lock() for code in VALID_CODES}
@@ -2923,6 +2939,9 @@ async def sub_buy(callback: CallbackQuery):
 @dp.message(F.photo)
 async def payment_photo(message: Message):
     uid = message.from_user.id
+    # Adminga murojaat rasmi va adminning rasmli javobi support_handlers'ga o‘tsin
+    if is_support_waiting(uid) or (uid in ADMIN_IDS and message.reply_to_message):
+        raise SkipHandler
     async with aiosqlite.connect(DB_NAME) as db:
         db.row_factory = aiosqlite.Row
         cur = await db.execute(
@@ -3682,24 +3701,6 @@ main_menu = ReplyKeyboardMarkup(
 )
 
 
-def support_kb() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="✍️ Xabar yozish", callback_data="sup:ask")]
-        ]
-    )
-
-
-@dp.message(F.text == SUPPORT_LABEL)
-async def support_menu(message: Message):
-    _support_waiting[message.from_user.id] = time.monotonic() + 900
-    await send_safe_html(
-        message,
-        "💬 Savol, to‘lov yoki chek bo‘yicha xabaringizni shu yerga yozing — bot orqali adminga yuboriladi.",
-        reply_markup=support_kb(),
-    )
-
-
 NEWS_HELP = {
     "CPI": "AQShda narxlar qanchalik oshgani (inflyatsiya).",
     "NFP": "AQShda oyiga nechta yangi ish o‘rni ochilgani (mehnat bozori).",
@@ -4073,9 +4074,18 @@ def report_kb() -> InlineKeyboardMarkup:
     )
 
 
+async def gold_report_for(day: date, user_id: int) -> str:
+    """Hamma uchun jonli hisobot; adminga sinov rejimi signallari ham qo‘shiladi."""
+    text = await gold_report_text(day)
+    if user_id in ADMIN_IDS and await gold_signals_for_day(day, paper=1):
+        paper = await gold_report_text(day, scope="paper")
+        text = f"{text}\n\n{paper}" if await gold_signals_for_day(day, paper=0) else paper
+    return text[:4000]
+
+
 @dp.message(F.text == REPORT_LABEL)
 async def gold_report_menu(message: Message):
-    text = await gold_report_text(local_now().date())
+    text = await gold_report_for(local_now().date(), message.from_user.id)
     await send_safe_html(message, text, reply_markup=report_kb())
 
 
@@ -4091,7 +4101,7 @@ async def gold_report_cb(callback: CallbackQuery):
     if not 0 <= back <= 30:
         return
     day = local_now().date() - timedelta(days=back)
-    await send_safe_html(message=callback.message, text=await gold_report_text(day))
+    await send_safe_html(message=callback.message, text=await gold_report_for(day, callback.from_user.id))
 
 
 @dp.message(Command("report"))
@@ -4102,7 +4112,7 @@ async def cmd_report(message: Message):
     except ValueError:
         await send_safe_html(message, "Foydalanish: <code>/report 2026-12-16</code>")
         return
-    await send_safe_html(message, await gold_report_text(day), reply_markup=report_kb())
+    await send_safe_html(message, await gold_report_for(day, message.from_user.id), reply_markup=report_kb())
 
 
 @dp.message(Command("signal"))
@@ -4423,11 +4433,6 @@ async def main():
         send_safe_html=send_safe_html,
         qa_handler=qa_handler,
     )
-    try:
-        await dp.start_polling(bot)
-    finally:
-        await runner.cleanup()
-        await bot.session.close()
     try:
         await dp.start_polling(bot)
     finally:
