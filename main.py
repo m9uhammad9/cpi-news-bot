@@ -82,6 +82,8 @@ DEFAULT_MODE = "live" if os.getenv("SIGNAL_MODE", "live").strip().lower() == "li
 TRADE_START_UTC = int(os.getenv("TRADE_START_UTC", "7")) % 24
 TRADE_END_UTC = int(os.getenv("TRADE_END_UTC", "20")) % 24
 NEWS_LEAD_MIN = int(os.getenv("NEWS_LEAD_MIN", "5"))
+NEWS_BLACKOUT_MIN = int(os.getenv("NEWS_BLACKOUT_MIN", "30"))
+MAX_SL_PER_DAY = int(os.getenv("MAX_SL_PER_DAY", "3"))
 MILESTONE_50_PIPS = float(os.getenv("MILESTONE_50_PIPS", "50"))
 BE_ARM_PIPS = float(os.getenv("BE_ARM_PIPS", "40"))
 BE_PULLBACK_PIPS = float(os.getenv("BE_PULLBACK_PIPS", "15"))
@@ -1708,6 +1710,16 @@ async def count_today_auto() -> list[dict]:
     return [r for r in rows if (r.get("strategy") or "MANUAL") != "MANUAL"]
 
 
+async def news_blackout() -> bool:
+    """Muhim USD yangiligidan oldin va keyin texnik kirish qilinmaydi."""
+    events, _ = await get_calendar()
+    now = utc_now()
+    return any(
+        e["cur"] == "USD" and e["impact"] == "high" and abs((e["when"] - now).total_seconds()) <= NEWS_BLACKOUT_MIN * 60
+        for e in events
+    )
+
+
 async def engine_step():
     now = utc_now()
     if now.weekday() >= 5 or not (TRADE_START_UTC <= now.hour < TRADE_END_UTC):
@@ -1716,6 +1728,8 @@ async def engine_step():
         return
     if (now - _parse_ts(BARS[-1]["ts"])).total_seconds() > 180:
         return
+    if await news_blackout():
+        return
     current = await open_auto_signal()
     if current:
         det = detect_signal(BARS)
@@ -1723,7 +1737,7 @@ async def engine_step():
             await maybe_dolivka(current, det)
         return
     todays = await count_today_auto()
-    if len(todays) >= MAX_SIGNALS_PER_DAY:
+    if len(todays) >= MAX_SIGNALS_PER_DAY or sum(s["status"] == "SL" for s in todays) >= MAX_SL_PER_DAY:
         return
     if todays:
         last = max(_parse_ts(s["created_at"]) for s in todays)
@@ -2681,6 +2695,10 @@ async def engine_diagnosis() -> str:
         notes.append("Narx shamlari hali yetarli emas (kamida 40 ta kerak).")
     if await signal_mode() == "paper":
         notes.append("Sinov rejimi: signallar faqat sizga keladi, obunachilarga emas (/mode live).")
+    if await news_blackout():
+        notes.append(f"Muhim USD yangiligi yaqin: ±{NEWS_BLACKOUT_MIN} daqiqa texnik signal berilmaydi.")
+    if sum(x["status"] == "SL" for x in await count_today_auto()) >= MAX_SL_PER_DAY:
+        notes.append(f"Bugun {MAX_SL_PER_DAY} ta SL bo‘ldi: ertagacha texnik signal to‘xtatildi.")
     if not notes:
         return "• Engine tayyor: signal shartlari kutilmoqda."
     return "• Nega signal yo‘q?\n" + "\n".join("   – " + n for n in notes)
@@ -3458,7 +3476,7 @@ function renderRobot(){
   d.history.forEach(function(r){
     h += '<div class="card item"><div class="r1"><span>#' + esc(r.id) + ' · <b>' + esc(r.side) + '</b></span><span>' + esc(r.status) + (r.pips === null ? '' : ' ' + esc(r.pips) + ' pip') + '</span></div><div class="mute small">' + esc(r.time) + '</div></div>';
   });
-  h += '<div class="card"><b>Strategiya qoidalari</b><ul><li>Likvidlik tuzog‘i, impuls va news signallari.</li><li>SL: ' + esc(d.rules.sl) + ' pip. TP: ' + esc(d.rules.tp) + ' pip.</li><li>Bir vaqtda bitta signal.</li><li>TP1 dan oldin shu tomonga moment bo‘lsa, bir marta dolivka.</li></ul><div class="mute small" style="margin-top:8px">Bu moliyaviy maslahat emas.</div></div>';
+  h += '<div class="card"><b>Strategiya qoidalari</b><ul><li>Likvidlik tuzog‘i, impuls va news signallari.</li><li>SL: ' + esc(d.rules.sl) + ' pip. TP: ' + esc(d.rules.tp) + ' pip.</li><li>Muhim USD yangiligidan 30 daqiqa oldin va keyin texnik signal yo‘q.</li><li>Kuniga 3 ta SL dan keyin texnik signal to‘xtaydi.</li><li>Bir vaqtda bitta signal.</li><li>TP1 dan oldin shu tomonga moment bo‘lsa, bir marta dolivka.</li></ul><div class="mute small" style="margin-top:8px">Bu moliyaviy maslahat emas.</div></div>';
   view.innerHTML = h;
 }
 
