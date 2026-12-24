@@ -3334,7 +3334,7 @@ if (tg) { try { tg.ready(); tg.expand(); tg.setHeaderColor("#0a0a0c"); tg.setBac
 var INIT = tg ? (tg.initData || "") : "";
 var view = document.getElementById("view");
 var NEWS = [["all","Hammasi"],["CPI","CPI"],["NFP","NFP"],["FOMC","FOMC"],["PPI","PPI"],["CORE_CPI","Core CPI"],["GDP","GDP"]];
-var st = {tab:"plans", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, robot:null, stats:"today", acct:"", broker:"exness", form:{password:"", server:"", platform:"mt5", lot:"0.01"}, err:null};
+var st = {tab:"plans", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, robot:null, stats:"today", acct:"", edit:false, broker:"exness", form:{password:"", server:"", platform:"mt5", lot:"0.01"}, err:null};
 
 function esc(s){ return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
 function toast(m){ if (tg && tg.showAlert) { tg.showAlert(m); } else { alert(m); } }
@@ -3407,12 +3407,13 @@ function mt5Card(m){
   var h = '<div class="card"><b>🔌 MetaTrader 4 / 5 ga ulash</b>';
   var names = {exness:"Exness", amarkets:"AMarkets"}, ids = Object.keys(m.links);
   if (!ids.length) { return h + '<p class="mute">Ulanish tez orada ochiladi.</p></div>'; }
-  if (m.status === "approved") {
+  if (m.status === "approved" && !st.edit) {
     return h + '<p class="mute small">✅ ' + esc(m.broker) + ' hisobi ' + esc(m.account) + ' tasdiqlangan. Kerakli versiyani tanlang, kalit fayl ichiga yozib beriladi.</p>'
       + '<button class="btn" data-ea="mt5">📥 MT5 robotini olish</button><button class="btn ghost" data-ea="mt4">📥 MT4 robotini olish</button>'
       + '<ul><li>Kompyuter yoki VPS dagi MetaTrader kerak. Telefonda robot ishlamaydi.</li><li>File → Open Data Folder → MQL5 (MT4 da MQL4) → Experts ichiga faylni soling.</li><li>Faylni MetaEditor da ochib F7 bosing.</li><li>Tools → Options → Expert Advisors → Allow WebRequest ga shu manzilni qo‘shing: ' + esc(location.origin) + '</li><li>XAUUSD grafigiga robotni qo‘ying va Algo Trading (MT4 da AutoTrading) ni yoqing.</li></ul>'
-      + '<div class="mute small" style="margin-top:8px">Avval demo hisobda sinang. Savdo xavfli: pulingizni yo‘qotishingiz mumkin, foyda kafolatlanmaydi.</div></div>';
+      + '<div class="mute small" style="margin-top:8px">Avval demo hisobda sinang. Savdo xavfli: pulingizni yo‘qotishingiz mumkin, foyda kafolatlanmaydi.</div><button class="btn ghost" data-edit="1">✏️ Hisobni o‘zgartirish</button></div>';
   }
+  if (m.status === "approved") { h += '<p class="mute small">Hozirgi hisob: ' + esc(m.account) + '. Yangisini yuborsangiz, u qayta tasdiqlanadi va eski hisobda robot to‘xtaydi.</p><button class="btn ghost" data-edit="0">Bekor qilish</button>'; }
   if (m.status === "pending") { h += '<p class="mute">⏳ Hisob ' + esc(m.account) + ' admin tasdig‘ini kutyapti.</p>'; }
   if (m.status === "rejected") { h += '<p class="dn">Hisob ' + esc(m.account) + ' tasdiqlanmadi.</p>'; }
   if (ids.indexOf(st.broker) < 0) { st.broker = ids[0]; }
@@ -3541,14 +3542,15 @@ function render(){
 }
 
 document.addEventListener("click", function(e){
-  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry],[data-stats],[data-reg],[data-ea],[data-broker],[data-on],[data-off]");
+  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry],[data-stats],[data-reg],[data-ea],[data-broker],[data-on],[data-off],[data-edit]");
   if (!t) { return; }
   if (t.hasAttribute("data-tab")) { setTab(t.getAttribute("data-tab")); }
   else if (t.hasAttribute("data-stats")) { st.stats = t.getAttribute("data-stats"); renderRobot(); }
   else if (t.hasAttribute("data-broker")) { st.broker = t.getAttribute("data-broker"); renderRobot(); }
+  else if (t.hasAttribute("data-edit")) { st.edit = t.getAttribute("data-edit") === "1"; st.acct = ""; renderRobot(); }
   else if (t.hasAttribute("data-reg")) {
     t.disabled = true;
-    api("/api/mt5/register", {account: st.acct.trim(), broker: st.broker}).then(function(){ loadRobot(); }).catch(function(err){ t.disabled = false; toast(err.message); });
+    api("/api/mt5/register", {account: st.acct.trim(), broker: st.broker}).then(function(){ st.edit = false; loadRobot(); }).catch(function(err){ t.disabled = false; toast(err.message); });
   }
   else if (t.hasAttribute("data-on")) {
     t.disabled = true;
@@ -3959,6 +3961,8 @@ async def api_mt5_register(request):
             (uid, broker, account, secrets.token_urlsafe(18), utc_now().strftime(TS_FMT)),
         )
         await db.commit()
+    if old:  # eski hisobdagi bulut roboti uziladi
+        await mt5_cloud.disconnect(DB_NAME, uid)
     who = html.escape(str(user.get("username") or user.get("first_name") or uid))
     kb = InlineKeyboardMarkup(
         inline_keyboard=[
