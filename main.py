@@ -76,7 +76,7 @@ STATS_MINUTE = int(os.getenv("STATS_MINUTE", "30")) % 60
 MAX_SIGNALS_PER_DAY = int(os.getenv("MAX_SIGNALS_PER_DAY", "10"))
 SIGNAL_COOLDOWN_MIN = int(os.getenv("SIGNAL_COOLDOWN_MIN", "10"))
 SIGNAL_MAX_MIN = int(os.getenv("SIGNAL_MAX_MIN", "180"))
-DEFAULT_MODE = "live" if os.getenv("SIGNAL_MODE", "paper").strip().lower() == "live" else "paper"
+DEFAULT_MODE = "live" if os.getenv("SIGNAL_MODE", "live").strip().lower() == "live" else "paper"
 TRADE_START_UTC = int(os.getenv("TRADE_START_UTC", "7")) % 24
 TRADE_END_UTC = int(os.getenv("TRADE_END_UTC", "20")) % 24
 NEWS_LEAD_MIN = int(os.getenv("NEWS_LEAD_MIN", "5"))
@@ -324,6 +324,7 @@ async def init_db():
             ("p50_sent", "INTEGER NOT NULL DEFAULT 0"),
             ("paper", "INTEGER NOT NULL DEFAULT 0"),
             ("seq", "INTEGER NOT NULL DEFAULT 0"),
+            ("dolivka", "INTEGER NOT NULL DEFAULT 0"),
         ):
             if name not in gcols:
                 await db.execute(f"ALTER TABLE gold_signals ADD COLUMN {name} {ddl}")
@@ -937,15 +938,20 @@ def render_be_advice(sig: dict, price: float) -> str:
 
 
 def render_prealert(pre: dict) -> str:
-    side, price = pre["side"], pre["price"]
+    return f"⏳ <b>{pre['side']} signal kutilyapti.</b>"
+
+
+def render_dolivka(sig: dict, price: float) -> str:
     z = ZONE_PIPS * PIP_SIZE
-    zl, zh = (price - z, price) if side == "BUY" else (price, price + z)
+    zl, zh = (price - z, price) if sig["side"] == "BUY" else (price, price + z)
+    tps = " / ".join(f"<code>{sig[k]:.2f}</code>" for k in ("tp1", "tp2", "tp3") if sig.get(k))
     return (
         f"{_time_line()}\n"
-        f"⏳ <b>{side} kutilmoqda</b> — narx zonaga yaqinlashdi.\n"
-        f"🎯 Kirish zonasi: <code>{zl:.2f} – {zh:.2f}</code>\n"
-        f"📍 Likvidlik darajasi: <code>{pre['level']:.2f}</code>\n"
-        "Tasdiqlangan signal va SL/TP impuls yopilgach yuboriladi."
+        f"➕ <b>2-signal: {sig['side']} dolivka</b> (Signal #{sig['id']} ga)\n"
+        f"🎯 Shu zonadan: <code>{zl:.2f} – {zh:.2f}</code>\n"
+        f"🛑 SL: <code>{sig['sl']:.2f}</code>\n"
+        f"🎯 TP: {tps}\n\n"
+        "⚠️ Bu moliyaviy maslahat emas. Risk o‘zingizda."
     )
 
 
@@ -1333,7 +1339,6 @@ async def dispatch(text: str, kind: str, seq: int = 0):
 
 BARS: list[dict] = []
 _bar_lock = asyncio.Lock()
-_last_prealert: dict[str, float] = {}
 _last_feed_warn = -1e9
 
 
@@ -1586,8 +1591,33 @@ async def publish_auto_signal(det: dict) -> dict | None:
         seq=seq,
     )
     if created:
+        # Eski signal (masalan TP1 olgan) endi kuzatilmaydi: yangi signaldan keyin uning xabari kelmaydi
+        async with aiosqlite.connect(DB_NAME) as db:
+            await db.execute("UPDATE gold_signals SET live = 0 WHERE live = 1 AND id != ?", (sig["id"],))
+            await db.commit()
+        await set_setting("prealert_sides", "")
         await send_event(sig, await render_gold_signal(sig), "gold")
     return sig if created else None
+
+
+async def open_auto_signal() -> dict | None:
+    for sig in await live_signals():
+        if sig["status"] == "OPEN":
+            return sig
+    return None
+
+
+async def maybe_dolivka(sig: dict, det: dict):
+    """Ochiq signal TP olmagan va yana o‘sha tomonga moment bo‘lsa, bir marta dolivka xabari."""
+    if det["side"] != sig["side"] or sig["status"] != "OPEN" or sig.get("dolivka") or sig.get("be_sent"):
+        return
+    if (utc_now() - _parse_ts(sig["created_at"])).total_seconds() < SIGNAL_COOLDOWN_MIN * 60:
+        return
+    price = det["entry"]
+    if not min(sig["sl"], sig["tp1"]) < price < max(sig["sl"], sig["tp1"]):
+        return
+    await update_signal_fields(sig["id"], dolivka=1)
+    await send_event(sig, render_dolivka(sig, price), "gold")
 
 
 async def live_signals() -> list[dict]:
@@ -1595,12 +1625,6 @@ async def live_signals() -> list[dict]:
         db.row_factory = aiosqlite.Row
         cur = await db.execute("SELECT * FROM gold_signals WHERE live = 1 ORDER BY id ASC")
         return [dict(r) for r in await cur.fetchall()]
-
-
-async def has_open_live() -> bool:
-    async with aiosqlite.connect(DB_NAME) as db:
-        cur = await db.execute("SELECT COUNT(*) FROM gold_signals WHERE live = 1 AND status = 'OPEN'")
-        return int((await cur.fetchone())[0]) > 0
 
 
 async def update_signal_fields(sig_id: int, **fields):
@@ -1686,8 +1710,14 @@ async def engine_step():
         return
     if (now - _parse_ts(BARS[-1]["ts"])).total_seconds() > 180:
         return
+    current = await open_auto_signal()
+    if current:
+        det = detect_signal(BARS)
+        if det:
+            await maybe_dolivka(current, det)
+        return
     todays = await count_today_auto()
-    if len(todays) >= MAX_SIGNALS_PER_DAY or await has_open_live():
+    if len(todays) >= MAX_SIGNALS_PER_DAY:
         return
     if todays:
         last = max(_parse_ts(s["created_at"]) for s in todays)
@@ -1699,9 +1729,9 @@ async def engine_step():
         return
     pre = detect_prealert(BARS)
     if pre:
-        key = f"{pre['side']}:{pre['level']:.1f}"
-        if time.monotonic() - _last_prealert.get(key, -1e9) >= 900:
-            _last_prealert[key] = time.monotonic()
+        sent = (await get_setting("prealert_sides", "") or "").split(",")
+        if pre["side"] not in sent:
+            await set_setting("prealert_sides", ",".join([*filter(None, sent), pre["side"]]))
             await dispatch(
                 render_prealert(pre),
                 "prealert",
@@ -1732,7 +1762,13 @@ async def send_news_signal(code: str, when_utc: datetime):
     await dispatch(head + hist["text"], "news")
 
     fresh = bars_ok(BARS) and (utc_now() - _parse_ts(BARS[-1]["ts"])).total_seconds() < 300
-    if hist["bias"] in ("BUY", "SELL") and fresh and len(await count_today_auto()) < MAX_SIGNALS_PER_DAY:
+    if hist["bias"] in ("BUY", "SELL") and fresh:
+        current = await open_auto_signal()
+        if current:
+            await maybe_dolivka(current, {"side": hist["bias"], "entry": BARS[-1]["c"]})
+            return
+        if len(await count_today_auto()) >= MAX_SIGNALS_PER_DAY:
+            return
         await publish_auto_signal(
             {
                 "side": hist["bias"],
