@@ -3384,13 +3384,13 @@ setInterval(function(){ if (st.tab === "robot" && !document.hidden && st.robot &
 document.addEventListener("input", function(e){ if (e.target.id === "acct") { st.acct = e.target.value; } });
 
 function mt5Card(m){
-  var h = '<div class="card"><b>🔌 MetaTrader 5 ga ulash</b>';
+  var h = '<div class="card"><b>🔌 MetaTrader 4 / 5 ga ulash</b>';
   var names = {exness:"Exness", amarkets:"AMarkets"}, ids = Object.keys(m.links);
   if (!ids.length) { return h + '<p class="mute">Ulanish tez orada ochiladi.</p></div>'; }
   if (m.status === "approved") {
-    return h + '<p class="mute small">✅ ' + esc(m.broker) + ' hisobi ' + esc(m.account) + ' tasdiqlangan. Sizning kalitingiz:</p><pre>' + esc(m.key) + '</pre>'
-      + '<button class="btn" data-copy="' + esc(m.key) + '">📋 Kalitni nusxalash</button><button class="btn ghost" data-ea="1">📥 Robot faylini chatga yuborish</button>'
-      + '<ul><li>Kompyuter yoki VPS dagi MT5 kerak. Telefondagi MT5 da robot ishlamaydi.</li><li>MT5 da File → Open Data Folder → MQL5 → Experts ichiga faylni soling.</li><li>Faylni MetaEditor da ochib F7 bosing.</li><li>Tools → Options → Expert Advisors → Allow WebRequest ga shu manzilni qo‘shing: ' + esc(location.origin) + '</li><li>XAUUSD grafigiga robotni qo‘ying, kalitni yozing, Algo Trading ni yoqing.</li></ul>'
+    return h + '<p class="mute small">✅ ' + esc(m.broker) + ' hisobi ' + esc(m.account) + ' tasdiqlangan. Kerakli versiyani tanlang, kalit fayl ichiga yozib beriladi.</p>'
+      + '<button class="btn" data-ea="mt5">📥 MT5 robotini olish</button><button class="btn ghost" data-ea="mt4">📥 MT4 robotini olish</button>'
+      + '<ul><li>Kompyuter yoki VPS dagi MetaTrader kerak. Telefonda robot ishlamaydi.</li><li>File → Open Data Folder → MQL5 (MT4 da MQL4) → Experts ichiga faylni soling.</li><li>Faylni MetaEditor da ochib F7 bosing.</li><li>Tools → Options → Expert Advisors → Allow WebRequest ga shu manzilni qo‘shing: ' + esc(location.origin) + '</li><li>XAUUSD grafigiga robotni qo‘ying va Algo Trading (MT4 da AutoTrading) ni yoqing.</li></ul>'
       + '<div class="mute small" style="margin-top:8px">Avval demo hisobda sinang. Savdo xavfli: pulingizni yo‘qotishingiz mumkin, foyda kafolatlanmaydi.</div></div>';
   }
   if (m.status === "pending") { h += '<p class="mute">⏳ Hisob ' + esc(m.account) + ' admin tasdig‘ini kutyapti.</p>'; }
@@ -3400,7 +3400,7 @@ function mt5Card(m){
   h += '<p class="mute small">1. Brokerni tanlang:</p><div style="display:flex;gap:8px">';
   ids.forEach(function(b){ h += '<button class="chip' + (st.broker === b ? ' on' : '') + '" style="flex:1" data-broker="' + b + '">' + names[b] + '</button>'; });
   return h + '</div><p class="mute small">2. Hisobni faqat shu havola orqali oching:</p><pre>' + esc(link) + '</pre><button class="btn ghost" data-copy="' + esc(link) + '">📋 Havolani nusxalash</button>'
-    + '<p class="mute small">3. MT5 hisob raqamingizni yuboring:</p><input id="acct" inputmode="numeric" maxlength="12" placeholder="Masalan 12345678" value="' + esc(st.acct) + '" style="width:100%;padding:14px;border-radius:14px;border:1px solid var(--line);background:#0c0d10;color:var(--text);font:inherit;font-size:16px">'
+    + '<p class="mute small">3. MT4 yoki MT5 hisob raqamingizni yuboring:</p><input id="acct" inputmode="numeric" maxlength="12" placeholder="Masalan 12345678" value="' + esc(st.acct) + '" style="width:100%;padding:14px;border-radius:14px;border:1px solid var(--line);background:#0c0d10;color:var(--text);font:inherit;font-size:16px">'
     + '<button class="btn" data-reg="1">Tasdiqlashga yuborish</button></div>';
 }
 
@@ -3531,7 +3531,7 @@ document.addEventListener("click", function(e){
   }
   else if (t.hasAttribute("data-ea")) {
     t.disabled = true;
-    api("/api/mt5/file").then(function(){ t.disabled = false; toast("Fayl chatga yuborildi ✅"); }).catch(function(err){ t.disabled = false; toast(err.message); });
+    api("/api/mt5/file", {platform: t.getAttribute("data-ea")}).then(function(){ t.disabled = false; toast("Fayl chatga yuborildi ✅"); }).catch(function(err){ t.disabled = false; toast(err.message); });
   }
   else if (t.hasAttribute("data-buy")) {
     t.disabled = true;
@@ -3622,6 +3622,7 @@ async def api_plans(request):
     if not user:
         return _api_json({"ok": False, "error": "Telegram orqali oching"}, 401)
     uid = int(user["id"])
+    await record_activity(uid)  # mini ilovani ochgan odam ham signal oluvchilar ro‘yxatiga kiradi
     plans = [
         {"id": n, "name": name, "days": days, "price": await plan_price(n), "cap": cap, "icon": PLAN_ICON[n]}
         for n, (name, days, _p, cap) in PLANS.items()
@@ -3864,7 +3865,8 @@ async def api_referral(request):
 # MT5 robot: faqat admin tasdiqlagan Exness hisoblari ulanadi
 # --------------------------------------------------------------------------
 MT5_BROKERS = {"exness": "Exness", "amarkets": "AMarkets"}
-MT5_EA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mt5", "XAUUSD_Robot.mq5")
+MT5_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mt5")
+MT5_DEFAULT_LINKS = {"exness": "https://one.toexness.com/a/qy45l3bvw6"}
 
 
 async def mt5_get(uid: int) -> dict | None:
@@ -3877,7 +3879,7 @@ async def mt5_get(uid: int) -> dict | None:
 
 async def mt5_links() -> dict[str, str]:
     """Referal havolasi kiritilgan brokerlar."""
-    links = {b: await get_setting(f"ref_{b}") for b in MT5_BROKERS}
+    links = {b: await get_setting(f"ref_{b}") or MT5_DEFAULT_LINKS.get(b) for b in MT5_BROKERS}
     return {b: url for b, url in links.items() if url}
 
 
@@ -3934,7 +3936,7 @@ async def api_mt5_register(request):
         try:
             await bot.send_message(
                 admin,
-                f"🤖 MT5 ulash so‘rovi\nFoydalanuvchi: {who} (<code>{uid}</code>)\nBroker: <b>{MT5_BROKERS[broker]}</b>\nMT5 hisob: <code>{account}</code>\n\n"
+                f"🤖 MT4/MT5 ulash so‘rovi\nFoydalanuvchi: {who} (<code>{uid}</code>)\nBroker: <b>{MT5_BROKERS[broker]}</b>\nMT5 hisob: <code>{account}</code>\n\n"
                 f"{MT5_BROKERS[broker]} hamkor kabinetida bu hisob sizning referalingizdan ochilganini tekshiring.",
                 parse_mode="HTML",
                 reply_markup=kb,
@@ -3964,9 +3966,9 @@ async def mt5_decision(callback: CallbackQuery):
     try:
         await bot.send_message(
             uid,
-            "✅ MT5 hisobingiz tasdiqlandi. Mini saytdagi 🤖 Robot bo‘limini oching."
+            "✅ Hisobingiz tasdiqlandi. Mini saytdagi 🤖 Robot bo‘limini oching."
             if ok
-            else "❌ MT5 hisobingiz tasdiqlanmadi. Hisob referal havola orqali ochilganini tekshiring yoki admin bilan bog‘laning.",
+            else "❌ Hisobingiz tasdiqlanmadi. Hisob referal havola orqali ochilganini tekshiring yoki admin bilan bog‘laning.",
         )
     except Exception:
         note += " (foydalanuvchiga xabar yuborilmadi)"
@@ -4059,15 +4061,18 @@ async def api_mt5_file(request):
     wait_s = render_cooldown(uid)
     if wait_s:
         return _api_json({"ok": False, "error": f"{wait_s} soniyadan keyin qayta urinib ko‘ring"}, 429)
-    with open(MT5_EA_PATH, encoding="utf-8") as f:
+    ext = "mq4" if (await _api_body(request)).get("platform") == "mt4" else "mq5"
+    with open(os.path.join(MT5_DIR, f"XAUUSD_Robot.{ext}"), encoding="utf-8") as f:
         source = f.read()
+    # kalit fayl ichiga yozib beriladi: foydalanuvchi hech narsa kiritmaydi
+    source = source.replace('RobotKey     = "";', f'RobotKey     = "{acc["robot_key"]}";')
     if PUBLIC_URL:
         source = source.replace("https://cpi-news-bot-production.up.railway.app", PUBLIC_URL)
     try:
         await bot.send_document(
             uid,
-            BufferedInputFile(source.encode("utf-8-sig"), filename="XAUUSD_Robot.mq5"),
-            caption="🤖 MT5 robot fayli. O‘rnatish tartibi mini saytdagi Robot bo‘limida. Avval demo hisobda sinang.",
+            BufferedInputFile(source.encode("utf-8-sig"), filename=f"XAUUSD_Robot.{ext}"),
+            caption=f"🤖 {ext.replace('mq', 'MT')} robot fayli, kalitingiz ichida: boshqaga bermang. O‘rnatish tartibi mini saytdagi Robot bo‘limida. Avval demo hisobda sinang.",
         )
     except Exception:
         log.exception("Robot fayli yuborilmadi")
