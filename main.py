@@ -3314,6 +3314,7 @@ nav .ico{font-size:22px}
 <header><h1 id="title">XAU/USD Signal</h1><div class="mute" id="subtitle">Obuna va yangiliklar tarixi</div></header>
 <main id="view"></main>
 <nav>
+  <button data-tab="robot"><span class="ico">🤖</span>Robot</button>
   <button data-tab="plans" class="on"><span class="ico">💎</span>Obuna</button>
   <button data-tab="history"><span class="ico">📜</span>Tarix</button>
   <button data-tab="referral"><span class="ico">👥</span>Referal</button>
@@ -3327,7 +3328,7 @@ if (tg) { try { tg.ready(); tg.expand(); tg.setHeaderColor("#0a0a0c"); tg.setBac
 var INIT = tg ? (tg.initData || "") : "";
 var view = document.getElementById("view");
 var NEWS = [["all","Hammasi"],["CPI","CPI"],["NFP","NFP"],["FOMC","FOMC"],["PPI","PPI"],["CORE_CPI","Core CPI"],["GDP","GDP"]];
-var st = {tab:"plans", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, err:null};
+var st = {tab:"plans", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, robot:null, stats:"today", err:null};
 
 function esc(s){ return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
 function toast(m){ if (tg && tg.showAlert) { tg.showAlert(m); } else { alert(m); } }
@@ -3343,6 +3344,11 @@ function api(path, body){
 function setTab(t){
   st.tab = t; st.err = null;
   Array.prototype.forEach.call(document.querySelectorAll("nav button"), function(b){ b.classList.toggle("on", b.getAttribute("data-tab") === t); });
+  if (t === "robot") {
+    document.getElementById("title").textContent = "XAU/USD Robot";
+    document.getElementById("subtitle").textContent = "Botdagi strategiya bo‘yicha ishlaydi";
+    loading(); loadRobot(); window.scrollTo(0, 0); return;
+  }
   document.getElementById("title").textContent = t === "history" ? "XAU/USD Tarix" : (t === "referral" ? "Referal dasturi" : "XAU/USD Signal");
   document.getElementById("subtitle").textContent = t === "plans" ? "Signal obunasi" : (t === "history" ? "Yangiliklardan keyin narx harakati" : (t === "referral" ? "5 ta do‘st = +1 oy Start bonus" : "Mening obunam"));
   if (t === "history") { loadHistory(); } else if (t === "referral") { loadReferral(); } else { loadPlans(); }
@@ -3363,6 +3369,47 @@ function loadHistory(){
 function loadReferral(){
   loading();
   api("/api/referral").then(function(d){ st.ref = d.referral; render(); }).catch(function(e){ errorCard(e.message); });
+}
+
+function loadRobot(){
+  api("/api/robot").then(function(d){ st.robot = d; if (st.tab === "robot") { renderRobot(); } })
+    .catch(function(e){ if (st.tab === "robot") { errorCard(e.message); } });
+}
+setInterval(function(){ if (st.tab === "robot" && !document.hidden && st.robot) { loadRobot(); } }, 20000);
+
+function renderRobot(){
+  var d = st.robot, h = "", s = d.signal;
+  var states = {
+    open: ["Signal ochiq", "TP yoki SL bo‘lguncha yangi signal berilmaydi."],
+    expected: [d.expected ? d.expected + " signal kutilyapti" : "Signal kutilyapti", "Narx muhim zonaga yaqinlashdi, tasdiq kutilmoqda."],
+    searching: ["Bozor kuzatilyapti", "Strategiyaga mos holat qidirilmoqda."],
+    closed: ["Robot dam olyapti", "Signal vaqti tugagan yoki dam olish kuni."],
+    no_data: ["Narx kutilyapti", "Yangi narx kelishi bilan kuzatuv davom etadi."]
+  };
+  var cur = states[d.state];
+  h += '<div class="card hero"><span class="tag">🤖 Robot</span><h2>' + esc(cur[0]) + '</h2><div class="mute">' + esc(cur[1]) + '</div>'
+    + (d.price ? '<div class="price" style="margin-top:12px">' + esc(d.price) + ' <span class="mute small">' + esc(d.price_time) + '</span></div>' : '') + '</div>';
+  if (s) {
+    var buy = s.side === "BUY";
+    h += '<div class="card"><div class="r1"><span class="' + (buy ? "up" : "dn") + ' pn">' + esc(s.side) + ' ' + esc(s.entry) + '</span><span class="mute small">#' + esc(s.id) + ' · ' + esc(s.time) + '</span></div><ul>'
+      + (s.zone ? '<li>Kirish zonasi: ' + esc(s.zone) + '</li>' : '') + '<li>SL: ' + esc(s.sl) + '</li>';
+    s.tps.forEach(function(v, i){ h += '<li>TP' + (i + 1) + ': ' + esc(v) + '</li>'; });
+    h += '</ul>' + (s.dolivka ? '<div class="mute small" style="margin-top:8px">➕ Dolivka signali berilgan.</div>' : '') + '</div>';
+  }
+  if (d.locked) { h += '<div class="card">🔒 Signal darajalari faqat obunachilar uchun.<button class="btn" data-tab="plans">Obuna bo‘lish</button></div>'; }
+  h += '<div class="seg">';
+  [["today","Bugun"],["week","7 kun"],["month","30 kun"]].forEach(function(p){ h += '<button class="chip' + (st.stats === p[0] ? ' on' : '') + '" data-stats="' + p[0] + '">' + p[1] + '</button>'; });
+  var x = d.stats[st.stats];
+  h += '</div><div class="grid"><div class="stat"><span class="mute small">Signallar</span><b>' + esc(x.total) + '</b></div>'
+    + '<div class="stat"><span class="mute small">TP</span><b class="up">' + esc(x.tp) + '</b></div>'
+    + '<div class="stat"><span class="mute small">SL</span><b class="dn">' + esc(x.sl) + '</b></div>'
+    + '<div class="stat"><span class="mute small">Sof natija</span><b>' + esc(x.pips) + ' pip</b></div></div>';
+  h += '<div class="card"><b>Oxirgi natijalar</b>' + (d.history.length ? '' : '<p class="mute">Hozircha yopilgan signal yo‘q.</p>') + '</div>';
+  d.history.forEach(function(r){
+    h += '<div class="card item"><div class="r1"><span>#' + esc(r.id) + ' · <b>' + esc(r.side) + '</b></span><span>' + esc(r.status) + (r.pips === null ? '' : ' ' + esc(r.pips) + ' pip') + '</span></div><div class="mute small">' + esc(r.time) + '</div></div>';
+  });
+  h += '<div class="card"><b>Strategiya qoidalari</b><ul><li>Likvidlik tuzog‘i, impuls va news signallari.</li><li>SL: ' + esc(d.rules.sl) + ' pip. TP: ' + esc(d.rules.tp) + ' pip.</li><li>Bir vaqtda bitta signal.</li><li>TP1 dan oldin shu tomonga moment bo‘lsa, bir marta dolivka.</li></ul><div class="mute small" style="margin-top:8px">Robot savdo ochmaydi, faqat signal ko‘rsatadi. Bu moliyaviy maslahat emas.</div></div>';
+  view.innerHTML = h;
 }
 
 function statusCard(d){
@@ -3445,9 +3492,10 @@ function render(){
 }
 
 document.addEventListener("click", function(e){
-  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry]");
+  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry],[data-stats]");
   if (!t) { return; }
   if (t.hasAttribute("data-tab")) { setTab(t.getAttribute("data-tab")); }
+  else if (t.hasAttribute("data-stats")) { st.stats = t.getAttribute("data-stats"); renderRobot(); }
   else if (t.hasAttribute("data-buy")) {
     t.disabled = true;
     api("/api/subscribe", {plan: parseInt(t.getAttribute("data-buy"), 10)}).then(function(r){ st.pay = r; renderPlans(); }).catch(function(err){ t.disabled = false; toast(err.message); });
@@ -3470,7 +3518,7 @@ if (!INIT) {
   view.innerHTML = '<div class="card"><b>Telegram ichida oching</b><p class="mute">Bu sahifa faqat Telegram bot ichida ishlaydi. Botda 💎 Obuna tugmasini bosing.</p></div>';
 } else {
   var want = new URLSearchParams(window.location.search).get("tab");
-  setTab(want === "history" || want === "profile" || want === "referral" ? want : "plans");
+  setTab(want === "robot" || want === "history" || want === "profile" || want === "referral" ? want : "plans");
 }
 })();
 </script>
@@ -3635,6 +3683,90 @@ async def api_history(request):
             "summary": {"n": n, "avg_move": f"{am:.0f}", "avg_otkat": f"{ao:.0f}", "up": up, "dn": n - up},
         }
     )
+
+
+async def robot_state() -> dict:
+    """Robot bo‘limi: botdagi strategiya hozir nimani ko‘ryapti."""
+    now = utc_now()
+    last = BARS[-1] if BARS else None
+    fresh = bool(last) and bars_ok(BARS) and (now - _parse_ts(last["ts"])).total_seconds() <= 180
+    sig = await open_auto_signal()
+    expected = None
+    if sig and not sig.get("paper"):
+        state = "open"
+    elif now.weekday() >= 5 or not (TRADE_START_UTC <= now.hour < TRADE_END_UTC):
+        state = "closed"
+    elif not fresh:
+        state = "no_data"
+    else:
+        pre = detect_prealert(BARS)
+        expected = pre["side"] if pre else None
+        state = "expected" if expected else "searching"
+    return {
+        "state": state,
+        "expected": expected,
+        "signal": sig if state == "open" else None,
+        "price": f"{last['c']:.2f}" if last else None,
+        "price_time": fmt_local_dt(last["ts"], with_date=False) if last else None,
+    }
+
+
+async def robot_stats(days: int) -> dict:
+    since = local_now().date() - timedelta(days=days - 1)
+    a, _ = day_bounds_utc(since)
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute(
+            "SELECT status, result_pips FROM gold_signals WHERE paper = 0 AND status != 'CANCEL' AND created_at >= ?", (a,)
+        )
+        rows = await cur.fetchall()
+    return {
+        "total": len(rows),
+        "tp": sum(1 for st_, _p in rows if st_ in WIN_STATUSES),
+        "sl": sum(1 for st_, _p in rows if st_ == "SL"),
+        "pips": f"{sum(p or 0 for st_, p in rows if st_ != 'OPEN'):+.0f}",
+    }
+
+
+async def api_robot(request):
+    user = await _api_user(request)
+    if not user:
+        return _api_json({"ok": False, "error": "Telegram orqali oching"}, 401)
+    can_see = await can_see_signals(int(user["id"]))
+    data = await robot_state()
+    sig = data.pop("signal")
+    data["locked"] = not can_see
+    if not can_see:
+        data["expected"] = None
+    elif sig:
+        data["signal"] = {
+            "id": sig["id"],
+            "side": sig["side"],
+            "entry": f"{sig['entry']:.2f}",
+            "zone": f"{sig['zone_lo']:.2f} – {sig['zone_hi']:.2f}" if sig.get("zone_lo") is not None else None,
+            "sl": f"{sig['sl']:.2f}",
+            "tps": [f"{sig[k]:.2f}" for k in ("tp1", "tp2", "tp3") if sig.get(k)],
+            "dolivka": bool(sig.get("dolivka")),
+            "time": fmt_local_dt(sig["created_at"]),
+        }
+    async with aiosqlite.connect(DB_NAME) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(
+            "SELECT * FROM gold_signals WHERE paper = 0 AND status NOT IN ('OPEN', 'CANCEL') ORDER BY id DESC LIMIT 15"
+        )
+        closed = [dict(r) for r in await cur.fetchall()]
+    data["history"] = [
+        {
+            "id": r["id"],
+            "side": r["side"],
+            "time": fmt_local_dt(r["created_at"]),
+            "status": GOLD_STATUS_LABEL.get(r["status"], r["status"]),
+            "pips": None if r["result_pips"] is None else f"{r['result_pips']:+.0f}",
+        }
+        for r in closed
+    ]
+    data["stats"] = {"today": await robot_stats(1), "week": await robot_stats(7), "month": await robot_stats(30)}
+    data["rules"] = {"sl": " / ".join(map(str, SL_STEPS)), "tp": " / ".join(map(str, TP_PIPS))}
+    return _api_json({"ok": True, **data})
 
 
 async def api_send_pdf(request):
@@ -4439,6 +4571,7 @@ async def start_web() -> web.AppRunner:
     app.router.add_post("/webhook/tv", tv_webhook)
     app.router.add_get("/app", miniapp_page)
     app.router.add_post("/api/plans", api_plans)
+    app.router.add_post("/api/robot", api_robot)
     app.router.add_post("/api/subscribe", api_subscribe)
     app.router.add_post("/api/history", api_history)
     app.router.add_post("/api/send_pdf", api_send_pdf)
