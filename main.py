@@ -6,6 +6,7 @@ import io
 import json
 import logging
 import os
+import secrets
 import re
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -332,6 +333,10 @@ async def init_db():
             "CREATE TABLE IF NOT EXISTS bars (ts TEXT PRIMARY KEY, o REAL NOT NULL, h REAL NOT NULL, l REAL NOT NULL, c REAL NOT NULL)"
         )
         await db.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        await db.execute(
+            "CREATE TABLE IF NOT EXISTS mt5_accounts (user_id INTEGER PRIMARY KEY, broker TEXT NOT NULL, account TEXT NOT NULL, "
+            "robot_key TEXT NOT NULL UNIQUE, status TEXT NOT NULL, created_at TEXT NOT NULL)"
+        )
         await db.execute(
             """
             CREATE TABLE IF NOT EXISTS news_schedule (
@@ -3328,7 +3333,7 @@ if (tg) { try { tg.ready(); tg.expand(); tg.setHeaderColor("#0a0a0c"); tg.setBac
 var INIT = tg ? (tg.initData || "") : "";
 var view = document.getElementById("view");
 var NEWS = [["all","Hammasi"],["CPI","CPI"],["NFP","NFP"],["FOMC","FOMC"],["PPI","PPI"],["CORE_CPI","Core CPI"],["GDP","GDP"]];
-var st = {tab:"plans", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, robot:null, stats:"today", err:null};
+var st = {tab:"plans", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, robot:null, stats:"today", acct:"", broker:"exness", err:null};
 
 function esc(s){ return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
 function toast(m){ if (tg && tg.showAlert) { tg.showAlert(m); } else { alert(m); } }
@@ -3375,7 +3380,29 @@ function loadRobot(){
   api("/api/robot").then(function(d){ st.robot = d; if (st.tab === "robot") { renderRobot(); } })
     .catch(function(e){ if (st.tab === "robot") { errorCard(e.message); } });
 }
-setInterval(function(){ if (st.tab === "robot" && !document.hidden && st.robot) { loadRobot(); } }, 20000);
+setInterval(function(){ if (st.tab === "robot" && !document.hidden && st.robot && !(document.activeElement && document.activeElement.id === "acct")) { loadRobot(); } }, 20000);
+document.addEventListener("input", function(e){ if (e.target.id === "acct") { st.acct = e.target.value; } });
+
+function mt5Card(m){
+  var h = '<div class="card"><b>🔌 MetaTrader 5 ga ulash</b>';
+  var names = {exness:"Exness", amarkets:"AMarkets"}, ids = Object.keys(m.links);
+  if (!ids.length) { return h + '<p class="mute">Ulanish tez orada ochiladi.</p></div>'; }
+  if (m.status === "approved") {
+    return h + '<p class="mute small">✅ ' + esc(m.broker) + ' hisobi ' + esc(m.account) + ' tasdiqlangan. Sizning kalitingiz:</p><pre>' + esc(m.key) + '</pre>'
+      + '<button class="btn" data-copy="' + esc(m.key) + '">📋 Kalitni nusxalash</button><button class="btn ghost" data-ea="1">📥 Robot faylini chatga yuborish</button>'
+      + '<ul><li>Kompyuter yoki VPS dagi MT5 kerak. Telefondagi MT5 da robot ishlamaydi.</li><li>MT5 da File → Open Data Folder → MQL5 → Experts ichiga faylni soling.</li><li>Faylni MetaEditor da ochib F7 bosing.</li><li>Tools → Options → Expert Advisors → Allow WebRequest ga shu manzilni qo‘shing: ' + esc(location.origin) + '</li><li>XAUUSD grafigiga robotni qo‘ying, kalitni yozing, Algo Trading ni yoqing.</li></ul>'
+      + '<div class="mute small" style="margin-top:8px">Avval demo hisobda sinang. Savdo xavfli: pulingizni yo‘qotishingiz mumkin, foyda kafolatlanmaydi.</div></div>';
+  }
+  if (m.status === "pending") { h += '<p class="mute">⏳ Hisob ' + esc(m.account) + ' admin tasdig‘ini kutyapti.</p>'; }
+  if (m.status === "rejected") { h += '<p class="dn">Hisob ' + esc(m.account) + ' tasdiqlanmadi.</p>'; }
+  if (ids.indexOf(st.broker) < 0) { st.broker = ids[0]; }
+  var link = m.links[st.broker];
+  h += '<p class="mute small">1. Brokerni tanlang:</p><div style="display:flex;gap:8px">';
+  ids.forEach(function(b){ h += '<button class="chip' + (st.broker === b ? ' on' : '') + '" style="flex:1" data-broker="' + b + '">' + names[b] + '</button>'; });
+  return h + '</div><p class="mute small">2. Hisobni faqat shu havola orqali oching:</p><pre>' + esc(link) + '</pre><button class="btn ghost" data-copy="' + esc(link) + '">📋 Havolani nusxalash</button>'
+    + '<p class="mute small">3. MT5 hisob raqamingizni yuboring:</p><input id="acct" inputmode="numeric" maxlength="12" placeholder="Masalan 12345678" value="' + esc(st.acct) + '" style="width:100%;padding:14px;border-radius:14px;border:1px solid var(--line);background:#0c0d10;color:var(--text);font:inherit;font-size:16px">'
+    + '<button class="btn" data-reg="1">Tasdiqlashga yuborish</button></div>';
+}
 
 function renderRobot(){
   var d = st.robot, h = "", s = d.signal;
@@ -3397,6 +3424,7 @@ function renderRobot(){
     h += '</ul>' + (s.dolivka ? '<div class="mute small" style="margin-top:8px">➕ Dolivka signali berilgan.</div>' : '') + '</div>';
   }
   if (d.locked) { h += '<div class="card">🔒 Signal darajalari faqat obunachilar uchun.<button class="btn" data-tab="plans">Obuna bo‘lish</button></div>'; }
+  h += mt5Card(d.mt5);
   h += '<div class="seg">';
   [["today","Bugun"],["week","7 kun"],["month","30 kun"]].forEach(function(p){ h += '<button class="chip' + (st.stats === p[0] ? ' on' : '') + '" data-stats="' + p[0] + '">' + p[1] + '</button>'; });
   var x = d.stats[st.stats];
@@ -3408,7 +3436,7 @@ function renderRobot(){
   d.history.forEach(function(r){
     h += '<div class="card item"><div class="r1"><span>#' + esc(r.id) + ' · <b>' + esc(r.side) + '</b></span><span>' + esc(r.status) + (r.pips === null ? '' : ' ' + esc(r.pips) + ' pip') + '</span></div><div class="mute small">' + esc(r.time) + '</div></div>';
   });
-  h += '<div class="card"><b>Strategiya qoidalari</b><ul><li>Likvidlik tuzog‘i, impuls va news signallari.</li><li>SL: ' + esc(d.rules.sl) + ' pip. TP: ' + esc(d.rules.tp) + ' pip.</li><li>Bir vaqtda bitta signal.</li><li>TP1 dan oldin shu tomonga moment bo‘lsa, bir marta dolivka.</li></ul><div class="mute small" style="margin-top:8px">Robot savdo ochmaydi, faqat signal ko‘rsatadi. Bu moliyaviy maslahat emas.</div></div>';
+  h += '<div class="card"><b>Strategiya qoidalari</b><ul><li>Likvidlik tuzog‘i, impuls va news signallari.</li><li>SL: ' + esc(d.rules.sl) + ' pip. TP: ' + esc(d.rules.tp) + ' pip.</li><li>Bir vaqtda bitta signal.</li><li>TP1 dan oldin shu tomonga moment bo‘lsa, bir marta dolivka.</li></ul><div class="mute small" style="margin-top:8px">Bu moliyaviy maslahat emas.</div></div>';
   view.innerHTML = h;
 }
 
@@ -3492,10 +3520,19 @@ function render(){
 }
 
 document.addEventListener("click", function(e){
-  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry],[data-stats]");
+  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry],[data-stats],[data-reg],[data-ea],[data-broker]");
   if (!t) { return; }
   if (t.hasAttribute("data-tab")) { setTab(t.getAttribute("data-tab")); }
   else if (t.hasAttribute("data-stats")) { st.stats = t.getAttribute("data-stats"); renderRobot(); }
+  else if (t.hasAttribute("data-broker")) { st.broker = t.getAttribute("data-broker"); renderRobot(); }
+  else if (t.hasAttribute("data-reg")) {
+    t.disabled = true;
+    api("/api/mt5/register", {account: st.acct.trim(), broker: st.broker}).then(function(){ loadRobot(); }).catch(function(err){ t.disabled = false; toast(err.message); });
+  }
+  else if (t.hasAttribute("data-ea")) {
+    t.disabled = true;
+    api("/api/mt5/file").then(function(){ t.disabled = false; toast("Fayl chatga yuborildi ✅"); }).catch(function(err){ t.disabled = false; toast(err.message); });
+  }
   else if (t.hasAttribute("data-buy")) {
     t.disabled = true;
     api("/api/subscribe", {plan: parseInt(t.getAttribute("data-buy"), 10)}).then(function(r){ st.pay = r; renderPlans(); }).catch(function(err){ t.disabled = false; toast(err.message); });
@@ -3765,6 +3802,15 @@ async def api_robot(request):
         for r in closed
     ]
     data["stats"] = {"today": await robot_stats(1), "week": await robot_stats(7), "month": await robot_stats(30)}
+    acc = await mt5_get(int(user["id"]))
+    status = acc["status"] if acc else None
+    data["mt5"] = {
+        "links": await mt5_links(),
+        "broker": MT5_BROKERS[acc["broker"]] if acc else None,
+        "status": status,
+        "account": acc["account"] if acc else None,
+        "key": acc["robot_key"] if status == "approved" else None,
+    }
     data["rules"] = {"sl": " / ".join(map(str, SL_STEPS)), "tp": " / ".join(map(str, TP_PIPS))}
     return _api_json({"ok": True, **data})
 
@@ -3812,6 +3858,221 @@ async def api_referral(request):
     if not user:
         return _api_json({"ok": False, "error": "Telegram orqali oching"}, 401)
     return _api_json({"ok": True, "referral": await referral_stats(int(user["id"]))})
+
+
+# --------------------------------------------------------------------------
+# MT5 robot: faqat admin tasdiqlagan Exness hisoblari ulanadi
+# --------------------------------------------------------------------------
+MT5_BROKERS = {"exness": "Exness", "amarkets": "AMarkets"}
+MT5_EA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mt5", "XAUUSD_Robot.mq5")
+
+
+async def mt5_get(uid: int) -> dict | None:
+    async with aiosqlite.connect(DB_NAME) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT * FROM mt5_accounts WHERE user_id = ?", (uid,))
+        row = await cur.fetchone()
+        return dict(row) if row else None
+
+
+async def mt5_links() -> dict[str, str]:
+    """Referal havolasi kiritilgan brokerlar."""
+    links = {b: await get_setting(f"ref_{b}") for b in MT5_BROKERS}
+    return {b: url for b, url in links.items() if url}
+
+
+async def mt5_set_status(uid: int, account: str, status: str) -> bool:
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute(
+            "UPDATE mt5_accounts SET status = ? WHERE user_id = ? AND account = ?", (status, uid, account)
+        )
+        await db.commit()
+        return cur.rowcount > 0
+
+
+async def api_mt5_register(request):
+    user = await _api_user(request)
+    if not user:
+        return _api_json({"ok": False, "error": "Telegram orqali oching"}, 401)
+    uid = int(user["id"])
+    body = await _api_body(request)
+    account = str(body.get("account", "")).strip()
+    broker = str(body.get("broker", ""))
+    if not (account.isascii() and account.isdigit() and 5 <= len(account) <= 12):
+        return _api_json({"ok": False, "error": "MT5 hisob raqamini faqat raqamlar bilan yozing"}, 400)
+    if broker not in await mt5_links():
+        return _api_json({"ok": False, "error": "Ulanish hali ochilmagan"}, 400)
+    old = await mt5_get(uid)
+    if old and (old["broker"], old["account"]) == (broker, account) and old["status"] in ("pending", "approved"):
+        return _api_json({"ok": True})
+    wait_s = cooldown_left(-uid, 60)
+    if wait_s:
+        return _api_json({"ok": False, "error": f"{wait_s} soniyadan keyin qayta urinib ko‘ring"}, 429)
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute(
+            "SELECT 1 FROM mt5_accounts WHERE broker = ? AND account = ? AND user_id != ? AND status = 'approved'",
+            (broker, account, uid),
+        )
+        if await cur.fetchone():
+            return _api_json({"ok": False, "error": "Bu hisob boshqa foydalanuvchiga ulangan"}, 400)
+        await db.execute(
+            "INSERT OR REPLACE INTO mt5_accounts (user_id, broker, account, robot_key, status, created_at) "
+            "VALUES (?, ?, ?, ?, 'pending', ?)",
+            (uid, broker, account, secrets.token_urlsafe(18), utc_now().strftime(TS_FMT)),
+        )
+        await db.commit()
+    who = html.escape(str(user.get("username") or user.get("first_name") or uid))
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="✅ Tasdiqlash", callback_data=f"mt5:ok:{uid}:{account}"),
+                InlineKeyboardButton(text="❌ Rad etish", callback_data=f"mt5:no:{uid}:{account}"),
+            ]
+        ]
+    )
+    for admin in ADMIN_IDS:
+        try:
+            await bot.send_message(
+                admin,
+                f"🤖 MT5 ulash so‘rovi\nFoydalanuvchi: {who} (<code>{uid}</code>)\nBroker: <b>{MT5_BROKERS[broker]}</b>\nMT5 hisob: <code>{account}</code>\n\n"
+                f"{MT5_BROKERS[broker]} hamkor kabinetida bu hisob sizning referalingizdan ochilganini tekshiring.",
+                parse_mode="HTML",
+                reply_markup=kb,
+            )
+        except Exception:
+            log.warning("MT5 so'rovi adminga yuborilmadi: %s", admin)
+    return _api_json({"ok": True})
+
+
+@dp.callback_query(F.data.startswith("mt5:"))
+async def mt5_decision(callback: CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer("Faqat admin.", show_alert=True)
+        return
+    await callback.answer()
+    try:
+        _, action, uid, account = callback.data.split(":")
+        uid = int(uid)
+    except ValueError:
+        return
+    ok = action == "ok"
+    if not await mt5_set_status(uid, account, "approved" if ok else "rejected"):
+        if callback.message:
+            await callback.message.answer("So‘rov eskirgan: foydalanuvchi boshqa hisob yuborgan.")
+        return
+    note = f"{'✅ Tasdiqlandi' if ok else '❌ Rad etildi'}: {account}"
+    try:
+        await bot.send_message(
+            uid,
+            "✅ MT5 hisobingiz tasdiqlandi. Mini saytdagi 🤖 Robot bo‘limini oching."
+            if ok
+            else "❌ MT5 hisobingiz tasdiqlanmadi. Hisob referal havola orqali ochilganini tekshiring yoki admin bilan bog‘laning.",
+        )
+    except Exception:
+        note += " (foydalanuvchiga xabar yuborilmadi)"
+    if callback.message:
+        await callback.message.answer(note)
+
+
+@dp.message(Command("exness", "amarkets"))
+async def cmd_broker_link(message: Message):
+    if not await _admin_only(message):
+        return
+    parts = (message.text or "").split()
+    broker = parts[0].lstrip("/").split("@")[0].lower()
+    if len(parts) != 2 or not parts[1].startswith("https://"):
+        await send_safe_html(message, f"Foydalanish: <code>/{broker} https://sizning-referal-havolangiz</code>")
+        return
+    await set_setting(f"ref_{broker}", parts[1][:300])
+    await send_safe_html(message, f"✅ {MT5_BROKERS[broker]} referal havolasi saqlandi.")
+
+
+@dp.message(Command("mt5"))
+async def cmd_mt5(message: Message):
+    """/mt5 ro‘yxat, /mt5 off <hisob> uzib qo‘yish."""
+    if not await _admin_only(message):
+        return
+    parts = (message.text or "").split()
+    async with aiosqlite.connect(DB_NAME) as db:
+        if len(parts) == 3 and parts[1] == "off":
+            cur = await db.execute("UPDATE mt5_accounts SET status = 'rejected' WHERE account = ?", (parts[2],))
+            await db.commit()
+            await send_safe_html(message, "✅ Uzildi." if cur.rowcount else "Bunday hisob topilmadi.")
+            return
+        cur = await db.execute("SELECT broker, account, user_id, status FROM mt5_accounts ORDER BY created_at DESC LIMIT 50")
+        rows = await cur.fetchall()
+    lines = [f"{MT5_BROKERS[b]} <code>{a}</code> · {u} · {st_}" for b, a, u, st_ in rows] or ["Hozircha hisob yo‘q."]
+    await send_safe_html(message, "\n".join(["🤖 MT5 hisoblar (uzish: /mt5 off hisob)", *lines]))
+
+
+async def api_mt5_signal(request):
+    """MT5 ekspert shu yerdan oxirgi avto-signallarni oladi."""
+
+    def reply(text: str, status: int = 200):
+        return web.Response(text=text, status=status, content_type="text/plain")
+
+    key = request.headers.get("X-Robot-Key", "")
+    account = request.headers.get("X-Mt5-Account", "")
+    broker = request.headers.get("X-Mt5-Broker", "")
+    async with aiosqlite.connect(DB_NAME) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(
+            "SELECT * FROM mt5_accounts WHERE robot_key = ? AND broker = ? AND account = ? AND status = 'approved'",
+            (key, broker, account),
+        )
+        acc = await cur.fetchone()
+        if not acc:
+            return reply("Hisob tasdiqlanmagan yoki kalit noto‘g‘ri", 403)
+        if not await can_see_signals(acc["user_id"]):
+            return reply("Obuna faol emas", 403)
+        cur = await db.execute(
+            "SELECT * FROM gold_signals WHERE paper = 0 AND strategy != 'MANUAL' ORDER BY id DESC LIMIT 3"
+        )
+        rows = [dict(r) for r in await cur.fetchall()]
+    price = BARS[-1]["c"] if BARS else None
+    out = ["OK"]
+    for sig in rows:
+        entry = sig["entry"]
+        sgn = 1 if sig["side"] == "BUY" else -1
+        age = int((utc_now() - _parse_ts(sig["created_at"])).total_seconds())
+        move = 0.0 if price is None else (price - entry) * sgn
+        dists = [abs(sig[k] - entry) if sig.get(k) else 0.0 for k in ("sl", "tp1", "tp2", "tp3")]
+        breakeven = bool(sig.get("be_sent")) or sig["status"] in (*WIN_STATUSES, "BE")
+        out.append(
+            "|".join(
+                [str(sig["id"]), sig["side"], sig["status"], str(age), f"{move:.2f}"]
+                + [f"{d:.2f}" for d in dists]
+                + ["1" if breakeven else "0", "1" if sig.get("dolivka") else "0"]
+            )
+        )
+    return reply("\n".join(out))
+
+
+async def api_mt5_file(request):
+    user = await _api_user(request)
+    if not user:
+        return _api_json({"ok": False, "error": "Telegram orqali oching"}, 401)
+    uid = int(user["id"])
+    acc = await mt5_get(uid)
+    if not acc or acc["status"] != "approved":
+        return _api_json({"ok": False, "error": "Avval hisobingiz tasdiqlanishi kerak"}, 403)
+    wait_s = render_cooldown(uid)
+    if wait_s:
+        return _api_json({"ok": False, "error": f"{wait_s} soniyadan keyin qayta urinib ko‘ring"}, 429)
+    with open(MT5_EA_PATH, encoding="utf-8") as f:
+        source = f.read()
+    if PUBLIC_URL:
+        source = source.replace("https://cpi-news-bot-production.up.railway.app", PUBLIC_URL)
+    try:
+        await bot.send_document(
+            uid,
+            BufferedInputFile(source.encode("utf-8-sig"), filename="XAUUSD_Robot.mq5"),
+            caption="🤖 MT5 robot fayli. O‘rnatish tartibi mini saytdagi Robot bo‘limida. Avval demo hisobda sinang.",
+        )
+    except Exception:
+        log.exception("Robot fayli yuborilmadi")
+        return _api_json({"ok": False, "error": "Faylni yuborib bo‘lmadi"}, 500)
+    return _api_json({"ok": True})
 
 
 async def setup_menu_button():
@@ -4003,6 +4264,9 @@ ADMIN_COMMANDS = PUBLIC_COMMANDS + [
     BotCommand(command="delnews", description="Yangilikni o‘chirish"),
     BotCommand(command="status", description="Bot holati va narx oqimi"),
     BotCommand(command="setprice", description="Tarif narxini o‘rnatish"),
+    BotCommand(command="exness", description="Exness referal havolasini o‘rnatish"),
+    BotCommand(command="amarkets", description="AMarkets referal havolasini o‘rnatish"),
+    BotCommand(command="mt5", description="MT5 ulangan hisoblar"),
     BotCommand(command="setpay", description="To‘lov rekvizitlarini o‘rnatish"),
     BotCommand(command="paywall", description="Obunani majburiy qilish: on/off"),
     BotCommand(command="grant", description="Foydalanuvchiga obuna berish"),
@@ -4572,6 +4836,9 @@ async def start_web() -> web.AppRunner:
     app.router.add_get("/app", miniapp_page)
     app.router.add_post("/api/plans", api_plans)
     app.router.add_post("/api/robot", api_robot)
+    app.router.add_post("/api/mt5/register", api_mt5_register)
+    app.router.add_post("/api/mt5/file", api_mt5_file)
+    app.router.add_get("/api/mt5/signal", api_mt5_signal)
     app.router.add_post("/api/subscribe", api_subscribe)
     app.router.add_post("/api/history", api_history)
     app.router.add_post("/api/send_pdf", api_send_pdf)
