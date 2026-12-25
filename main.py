@@ -3360,7 +3360,9 @@ nav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.6;st
 .dot{display:inline-block;width:7px;height:7px;background:var(--green);margin-right:6px;animation:blink 1.2s infinite}
 .dot.off{background:var(--mute);animation:none}
 .ticker b{font-size:40px;letter-spacing:-1px;font-variant-numeric:tabular-nums;display:block;margin-top:4px}
-.ticker svg{display:block;width:100%;height:130px;margin-top:8px;background:repeating-linear-gradient(0deg,transparent 0 31px,var(--line) 31px 32px),repeating-linear-gradient(90deg,transparent 0 49px,var(--line) 49px 50px)}
+.chart{display:block;margin-top:6px;font-size:10px;touch-action:pan-y}
+.tfs{display:flex;gap:6px;margin-top:10px}.tfs .chip{padding:4px 12px;font:inherit;font-size:12px}
+#ohlc{font-size:11px;margin-top:8px;white-space:pre}
 table{width:100%;border-collapse:collapse}
 .bots td{padding:13px 0;border-top:1px solid var(--line)}
 .bots td:last-child{text-align:right}
@@ -3396,7 +3398,7 @@ if (tg) { try { tg.ready(); tg.expand(); tg.setHeaderColor("#04090a"); tg.setBac
 var INIT = tg ? (tg.initData || "") : "";
 var view = document.getElementById("view");
 var NEWS = [["all","Hammasi"],["CPI","CPI"],["NFP","NFP"],["FOMC","FOMC"],["PPI","PPI"],["CORE_CPI","Core CPI"],["GDP","GDP"]];
-var st = {tab:"robot", pane:"how", view:"", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, robot:null, stats:"today", acct:"", bot:0, edit:false, broker:"exness", form:{password:"", server:"", platform:"mt5", lot:"0.01"}, scalp:{login:"", password:"", server:"", lot:"0.01"}, err:null};
+var st = {tf: "1", tab:"robot", pane:"how", view:"", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, robot:null, stats:"today", acct:"", bot:0, edit:false, broker:"exness", form:{password:"", server:"", platform:"mt5", lot:"0.01"}, scalp:{login:"", password:"", server:"", lot:"0.01"}, err:null};
 
 function esc(s){ return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
 function toast(m){ if (tg && tg.showAlert) { tg.showAlert(m); } else { alert(m); } }
@@ -3548,16 +3550,56 @@ function art(n, id, face){
     + '</svg>';
 }
 
+function hhmm(t){ var x = new Date(t * 1000); return ("0" + x.getHours()).slice(-2) + ":" + ("0" + x.getMinutes()).slice(-2); }
+function chartSvg(d){
+  var all = (d.candles || {})[st.tf] || [];
+  if (all.length < 2) { return '<p class="mute small">Grafik uchun narxlar yig‘ilyapti.</p>'; }
+  var W = Math.max((view.clientWidth || 390) - 52, 240), H = 250, R = 54, T = 6, B = 18, pw = W - R, ph = H - T - B;
+  var v = all.slice(-Math.floor(pw / 6)), step = pw / v.length, lv = [], sg = d.signal;
+  if (sg) { lv = [["KIRISH", parseFloat(sg.entry), "#e6f4ee"], ["SL", parseFloat(sg.sl), "#ff5d5d"], ["TP1", parseFloat(sg.tps[0]), "#00e08a"]].filter(function(x){ return isFinite(x[1]); }); }
+  var lo = Infinity, hi = -Infinity;
+  v.forEach(function(c){ lo = Math.min(lo, c[3]); hi = Math.max(hi, c[2]); });
+  lv.forEach(function(x){ lo = Math.min(lo, x[1]); hi = Math.max(hi, x[1]); });
+  var pad = (hi - lo) * .06 || 1; lo -= pad; hi += pad;
+  function y(p){ return (T + (hi - p) / (hi - lo) * ph).toFixed(1); }
+  var h = '<svg class="chart" viewBox="0 0 ' + W + ' ' + H + '" width="100%">';
+  for (var g = 0; g < 5; g++) { var p = lo + (hi - lo) * (g + .5) / 5;
+    h += '<path d="M0 ' + y(p) + 'H' + pw + '" stroke="#16302a"/><text x="' + (pw + 5) + '" y="' + (+y(p) + 3) + '" fill="#6f8f85">' + p.toFixed(2) + '</text>'; }
+  var last = -99;
+  v.forEach(function(c, i){
+    var x = (i + .5) * step, col = c[4] >= c[1] ? "#00e08a" : "#ff5d5d", top = +y(Math.max(c[1], c[4])), bh = Math.max(+y(Math.min(c[1], c[4])) - top, 1);
+    if (new Date(c[0] * 1000).getMinutes() % (st.tf === "1" ? 10 : st.tf === "5" ? 30 : 60) === 0 && x - last > 46 && x > 16 && x < pw - 16) { last = x;
+      h += '<path d="M' + x.toFixed(1) + ' ' + T + 'V' + (T + ph) + '" stroke="#16302a"/><text x="' + x.toFixed(1) + '" y="' + (H - 4) + '" text-anchor="middle" fill="#6f8f85">' + hhmm(c[0]) + '</text>'; }
+    h += '<path d="M' + x.toFixed(1) + ' ' + y(c[2]) + 'V' + y(c[3]) + '" stroke="' + col + '"/><rect x="' + (x - step * .35).toFixed(1) + '" y="' + top + '" width="' + (step * .7).toFixed(1) + '" height="' + bh.toFixed(1) + '" fill="' + col + '"/>';
+  });
+  lv.forEach(function(x){ h += '<path d="M0 ' + y(x[1]) + 'H' + pw + '" stroke="' + x[2] + '" stroke-dasharray="5 4"/><text x="3" y="' + (+y(x[1]) - 3) + '" fill="' + x[2] + '">' + x[0] + ' ' + x[1].toFixed(2) + '</text>'; });
+  var c = v[v.length - 1], col = c[4] >= c[1] ? "#00e08a" : "#ff5d5d";
+  h += '<path d="M0 ' + y(c[4]) + 'H' + pw + '" stroke="' + col + '" stroke-dasharray="2 3"/><rect x="' + pw + '" y="' + (+y(c[4]) - 8) + '" width="' + R + '" height="16" fill="' + col + '"/><text x="' + (pw + 5) + '" y="' + (+y(c[4]) + 3.5) + '" fill="#001a10" font-weight="700">' + c[4].toFixed(2) + '</text>';
+  h += '<path id="cross" d="" stroke="#6f8f85" stroke-dasharray="3 3"/></svg>';
+  st.shown = {v: v, step: step, w: W, h: T + ph};
+  return h;
+}
+function ohlc(c){ return hhmm(c[0]) + "  O " + c[1].toFixed(2) + "  H " + c[2].toFixed(2) + "  L " + c[3].toFixed(2) + "  C " + c[4].toFixed(2); }
+function crosshair(e){
+  var svg = e.target.closest && e.target.closest("svg.chart"); if (!svg || !st.shown) { return; }
+  var r = svg.getBoundingClientRect(), s = st.shown, x = (e.clientX - r.left) * s.w / r.width;
+  var i = Math.max(0, Math.min(s.v.length - 1, Math.floor(x / s.step))), cx = ((i + .5) * s.step).toFixed(1);
+  svg.querySelector("#cross").setAttribute("d", "M" + cx + " 0V" + s.h);
+  document.getElementById("ohlc").textContent = ohlc(s.v[i]);
+}
+document.addEventListener("pointerdown", crosshair);
+document.addEventListener("pointermove", crosshair);
+
 function ticker(d){
-  var v = d.spark || [], h = '<div class="card ticker"><div class="r1"><span class="mute small"><span class="dot' + (d.state === "closed" || d.state === "no_data" ? " off" : "") + '"></span>OLTIN · XAU/USD</span><span class="mute small">' + esc(d.price_time || "") + '</span></div><b>' + esc(d.price || "—") + '</b>';
-  if (v.length > 2) { var ch = v[v.length - 1] - v[0]; h += '<span class="small ' + (ch >= 0 ? "up" : "dn") + '">' + (ch >= 0 ? "▲ +" : "▼ ") + ch.toFixed(2) + '$</span><span class="mute small"> grafik davomida</span>'; }
-  if (v.length > 2) {
-    var lo = Math.min.apply(null, v), hi = Math.max.apply(null, v), k = (hi - lo) || 1;
-    var pts = v.map(function(x, i){ return (i * 300 / (v.length - 1)).toFixed(1) + "," + (66 - (x - lo) / k * 62).toFixed(1); }).join(" ");
-    var col = v[v.length - 1] >= v[0] ? "#34d27b" : "#f0605d";
-    h += '<svg viewBox="0 0 300 70" preserveAspectRatio="none"><defs><linearGradient id="sp" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="' + col + '" stop-opacity=".35"/><stop offset="1" stop-color="' + col + '" stop-opacity="0"/></linearGradient></defs><polygon points="0,70 ' + pts + ' 300,70" fill="url(#sp)"/><polyline points="' + pts + '" fill="none" stroke="' + col + '" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>';
-  }
-  return h + '</div>';
+  var v = (d.candles || {})[st.tf] || [], h = '<div class="card ticker"><div class="r1"><span class="mute small"><span class="dot' + (d.state === "closed" || d.state === "no_data" ? " off" : "") + '"></span>OLTIN · XAU/USD</span><span class="mute small">' + esc(d.price_time || "") + '</span></div><b>' + esc(d.price || "—") + '</b>';
+  var chart = chartSvg(d);
+  if (v.length > 1) { var shown = st.shown.v, ch = shown[shown.length - 1][4] - shown[0][1];
+    h += '<span class="small ' + (ch >= 0 ? "up" : "dn") + '">' + (ch >= 0 ? "▲ +" : "▼ ") + ch.toFixed(2) + '$</span><span class="mute small"> grafik davomida</span>'; }
+  h += '<div class="tfs">';
+  [["1", "M1"], ["5", "M5"], ["15", "M15"]].forEach(function(t){ h += '<button class="chip' + (st.tf === t[0] ? ' on' : '') + '" data-tf="' + t[0] + '">' + t[1] + '</button>'; });
+  h += '</div>';
+  if (v.length > 1) { h += '<div id="ohlc" class="mute">' + ohlc(v[v.length - 1]) + '</div>'; }
+  return h + chart + '</div>';
 }
 
 function statGrid(x){
@@ -3583,7 +3625,7 @@ function robotList(d){
     h += '<tr data-bot="' + n + '"><td style="width:74px"><span class="ava">' + art(n, "a" + n, true) + '</span></td><td><b>' + b.name + '</b><div class="mute small">' + b.line + '</div></td><td class="small">' + (isOn(d, n) ? '<span class="up">● ULANGAN</span>' : '<span class="mute">○ ULANMAGAN</span>') + ' ›</td></tr>'; });
   h += '</table></div><div class="two"><button class="btn" data-bot="1" data-go="connect">Ulash</button><button class="btn ghost" data-bot="1" data-go="results">Natijalar</button></div>';
   h += '<div class="head" style="padding:8px 14px 0"><b>AURUM · 30 KUN</b></div>' + statGrid(d.stats.month);
-  return h + '<div class="card"><b>VIDEO: HISOBNI ULASH</b><video controls playsinline preload="metadata" poster="/video/ulash.jpg?v=4" src="/video/ulash.mp4?v=4" style="width:100%;margin-top:12px;border-radius:4px;background:#000"></video></div>'
+  return h + '<div class="card"><b>VIDEO: HISOBNI ULASH</b><video controls playsinline preload="metadata" poster="/video/ulash.jpg?v=5" src="/video/ulash.mp4?v=5" style="width:100%;margin-top:12px;border-radius:4px;background:#000"></video></div>'
     + '<div class="card mute small">Savdo xavfli: pulingizni yo‘qotishingiz mumkin. O‘tgan natija kelajakdagi foydani kafolatlamaydi.</div>';
 }
 
@@ -3720,10 +3762,11 @@ function render(){
 }
 
 document.addEventListener("click", function(e){
-  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry],[data-stats],[data-reg],[data-ea],[data-broker],[data-on],[data-off],[data-edit],[data-son],[data-soff],[data-bot],[data-pane]");
+  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry],[data-stats],[data-reg],[data-ea],[data-broker],[data-on],[data-off],[data-edit],[data-son],[data-soff],[data-bot],[data-pane],[data-tf]");
   if (!t) { return; }
   if (t.hasAttribute("data-tab")) { setTab(t.getAttribute("data-tab")); }
   else if (t.hasAttribute("data-bot")) { var to = parseInt(t.getAttribute("data-bot"), 10); st.pane = t.getAttribute("data-go") || (to && st.bot === 2 ? "connect" : "how"); st.bot = to; renderRobot(); window.scrollTo(0, 0); }
+  else if (t.hasAttribute("data-tf")) { st.tf = t.getAttribute("data-tf"); renderRobot(); }
   else if (t.hasAttribute("data-pane")) { st.pane = t.getAttribute("data-pane"); renderRobot(); }
   else if (t.hasAttribute("data-stats")) { st.stats = t.getAttribute("data-stats"); renderRobot(); }
   else if (t.hasAttribute("data-broker")) { st.broker = t.getAttribute("data-broker"); renderRobot(); }
@@ -3984,6 +4027,27 @@ async def robot_stats(days: int) -> dict:
     }
 
 
+async def chart_candles(limit: int = 90) -> dict:
+    """1, 5 va 15 daqiqalik shamlar: [ochilish vaqti, o, h, l, c]."""
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute("SELECT ts, o, h, l, c FROM bars ORDER BY ts DESC LIMIT ?", (limit * 15,))
+        rows = list(reversed(await cur.fetchall()))
+    out = {}
+    for tf in (1, 5, 15):
+        bars = []
+        for ts, o, h, l, c in rows:
+            # ts - sham yopilgan vaqt
+            t = int(_parse_ts(ts).timestamp()) - 60
+            t -= t % (tf * 60)
+            if bars and bars[-1][0] == t:
+                b = bars[-1]
+                b[2], b[3], b[4] = max(b[2], h), min(b[3], l), c
+            else:
+                bars.append([t, o, h, l, c])
+        out[str(tf)] = [[b[0], *(round(x, 2) for x in b[1:])] for b in bars[-limit:]]
+    return out
+
+
 async def api_robot(request):
     user = await _api_user(request)
     if not user:
@@ -4050,7 +4114,7 @@ async def api_robot(request):
         "trades": scalp["day_trades"] if today else 0,
         "profit": round(scalp["equity"] - scalp["day_start"], 2) if today else 0,
     }
-    data["spark"] = [round(b["c"], 2) for b in BARS[-90:]]
+    data["candles"] = await chart_candles()
     data["rules"] = {"sl": " / ".join(map(str, SL_STEPS)), "tp": " / ".join(map(str, TP_PIPS))}
     return _api_json({"ok": True, **data})
 
