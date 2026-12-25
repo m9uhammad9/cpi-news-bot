@@ -651,17 +651,26 @@ async def get_signal(code: str) -> dict:
         return {"news_code": code, "event_stamp": stamp, "bias": sig["bias"], "text": text}
 
 
-async def broadcast(text: str, kind: str = "other", seq: int = 0) -> tuple[int, int]:
+def chart_kb(sig: dict):
+    """Signalni terminal grafigida ochadigan tugma (faqat shaxsiy chatda ishlaydi)."""
+    if not WEBAPP_URL or not sig.get("id"):
+        return None
+    button = InlineKeyboardButton(text="📈 Terminalda ko‘rish", web_app=WebAppInfo(url=f"{WEBAPP_URL}?signal={sig['id']}"))
+    return InlineKeyboardMarkup(inline_keyboard=[[button]])
+
+
+async def broadcast(text: str, kind: str = "other", seq: int = 0, markup=None) -> tuple[int, int]:
     sent = failed = admin_ok = 0
     for uid in await get_recipients(kind, seq):
         ok = False
+        extra = {"reply_markup": markup} if markup and uid > 0 else {}
         try:
-            await bot.send_message(uid, text, parse_mode="HTML")
+            await bot.send_message(uid, text, parse_mode="HTML", **extra)
             ok = True
         except TelegramRetryAfter as e:
             await asyncio.sleep(e.retry_after)
             try:
-                await bot.send_message(uid, text, parse_mode="HTML")
+                await bot.send_message(uid, text, parse_mode="HTML", **extra)
                 ok = True
             except Exception:
                 failed += 1
@@ -1336,7 +1345,7 @@ async def send_event(sig: dict, text: str, kind: str):
     if sig.get("paper"):
         await notify_admins("🧪 <b>SINOV REJIMI</b> (obunachilarga yuborilmadi)\n" + text)
         return 0, 0
-    return await broadcast(text, kind, int(sig.get("seq") or 0))
+    return await broadcast(text, kind, int(sig.get("seq") or 0), chart_kb(sig))
 
 
 async def dispatch(text: str, kind: str, seq: int = 0):
@@ -3362,6 +3371,9 @@ nav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.6;st
 .ticker b{font-size:40px;letter-spacing:-1px;font-variant-numeric:tabular-nums;display:block;margin-top:4px}
 .chart{display:block;margin-top:6px;font-size:10px;touch-action:pan-y}
 .tfs{display:flex;gap:6px;margin-top:10px}.tfs .chip{padding:4px 12px;font:inherit;font-size:12px}
+.chart .lv{paint-order:stroke;stroke:#04090a;stroke-width:3px}
+.sigbox{border-top:1px solid var(--line);margin-top:10px;padding-top:10px;line-height:1.7}
+.ticker .sigbox b{display:inline;font-size:18px;letter-spacing:0}
 #ohlc{font-size:11px;margin-top:8px;white-space:pre}
 table{width:100%;border-collapse:collapse}
 .bots td{padding:13px 0;border-top:1px solid var(--line)}
@@ -3398,7 +3410,7 @@ if (tg) { try { tg.ready(); tg.expand(); tg.setHeaderColor("#04090a"); tg.setBac
 var INIT = tg ? (tg.initData || "") : "";
 var view = document.getElementById("view");
 var NEWS = [["all","Hammasi"],["CPI","CPI"],["NFP","NFP"],["FOMC","FOMC"],["PPI","PPI"],["CORE_CPI","Core CPI"],["GDP","GDP"]];
-var st = {tf: "1", tab:"robot", pane:"how", view:"", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, robot:null, stats:"today", acct:"", bot:0, edit:false, broker:"exness", form:{password:"", server:"", platform:"mt5", lot:"0.01"}, scalp:{login:"", password:"", server:"", lot:"0.01"}, err:null};
+var st = {tf: "1", sig:0, autotf:false, tab:"robot", pane:"how", view:"", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, robot:null, stats:"today", acct:"", bot:0, edit:false, broker:"exness", form:{password:"", server:"", platform:"mt5", lot:"0.01"}, scalp:{login:"", password:"", server:"", lot:"0.01"}, err:null};
 
 function esc(s){ return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
 function toast(m){ if (tg && tg.showAlert) { tg.showAlert(m); } else { alert(m); } }
@@ -3443,7 +3455,8 @@ function loadReferral(){
 }
 
 function loadRobot(){
-  api("/api/robot").then(function(d){ st.robot = d; if (st.tab === "robot") { renderRobot(); } })
+  api("/api/robot", {signal: st.sig}).then(function(d){ st.robot = d;
+    if (st.autotf && d.chart) { var age = (d.chart.open ? Date.now() / 1000 - d.chart.t : 600) / 60; st.tf = age < 35 ? "1" : age < 200 ? "5" : "15"; st.autotf = false; } if (st.tab === "robot") { renderRobot(); } })
     .catch(function(e){ if (st.tab === "robot") { errorCard(e.message); } });
 }
 setInterval(function(){ var v = document.querySelector("video"); if (v && v.currentTime > 0 && !v.ended) { return; }
@@ -3553,10 +3566,10 @@ function art(n, id, face){
 function hhmm(t){ var x = new Date(t * 1000); return ("0" + x.getHours()).slice(-2) + ":" + ("0" + x.getMinutes()).slice(-2); }
 function chartSvg(d){
   var all = (d.candles || {})[st.tf] || [];
-  if (all.length < 2) { return '<p class="mute small">Grafik uchun narxlar yig‘ilyapti.</p>'; }
+  if (all.length < 2) { return '<p class="mute small">' + (st.sig ? "Bu signal vaqtidagi narxlar saqlanmagan." : "Grafik uchun narxlar yig‘ilyapti.") + '</p>'; }
   var W = Math.max((view.clientWidth || 390) - 52, 240), H = 250, R = 54, T = 6, B = 18, pw = W - R, ph = H - T - B;
-  var v = all.slice(-Math.floor(pw / 6)), step = pw / v.length, lv = [], sg = d.signal;
-  if (sg) { lv = [["KIRISH", parseFloat(sg.entry), "#e6f4ee"], ["SL", parseFloat(sg.sl), "#ff5d5d"], ["TP1", parseFloat(sg.tps[0]), "#00e08a"]].filter(function(x){ return isFinite(x[1]); }); }
+  var v = all.slice(-Math.floor(pw / 6)), step = pw / Math.max(v.length, 30), lv = [], sg = d.chart;
+  if (sg) { lv = [["KIRISH", sg.entry, "#e6f4ee"], ["SL", sg.sl, "#ff5d5d"], ["TP1", sg.tp1, "#00e08a"], ["TP2", sg.tp2, "#00e08a"], ["TP3", sg.tp3, "#00e08a"]].filter(function(x){ return x[1] !== null; }); }
   var lo = Infinity, hi = -Infinity;
   v.forEach(function(c){ lo = Math.min(lo, c[3]); hi = Math.max(hi, c[2]); });
   lv.forEach(function(x){ lo = Math.min(lo, x[1]); hi = Math.max(hi, x[1]); });
@@ -3565,6 +3578,14 @@ function chartSvg(d){
   var h = '<svg class="chart" viewBox="0 0 ' + W + ' ' + H + '" width="100%">';
   for (var g = 0; g < 5; g++) { var p = lo + (hi - lo) * (g + .5) / 5;
     h += '<path d="M0 ' + y(p) + 'H' + pw + '" stroke="#16302a"/><text x="' + (pw + 5) + '" y="' + (+y(p) + 3) + '" fill="#6f8f85">' + p.toFixed(2) + '</text>'; }
+  var at = -1;
+  if (sg && sg.t >= v[0][0]) { v.forEach(function(c, i){ if (c[0] <= sg.t) { at = i; } }); }
+  if (sg) {
+    var x0 = at < 0 ? 0 : (at + .5) * step, far = sg.tp3 !== null ? sg.tp3 : sg.tp2;
+    var band = function(a, b, col, o){ h += '<rect x="' + x0.toFixed(1) + '" y="' + y(Math.max(a, b)) + '" width="' + (pw - x0).toFixed(1) + '" height="' + Math.abs(y(a) - y(b)).toFixed(1) + '" fill="' + col + '" fill-opacity="' + o + '"/>'; };
+    band(sg.entry, far, "#00e08a", .09); band(sg.entry, sg.sl, "#ff5d5d", .11);
+    if (sg.zone_lo !== null && sg.zone_hi !== null) { band(sg.zone_lo, sg.zone_hi, "#e6f4ee", .16); }
+  }
   var last = -99;
   v.forEach(function(c, i){
     var x = (i + .5) * step, col = c[4] >= c[1] ? "#00e08a" : "#ff5d5d", top = +y(Math.max(c[1], c[4])), bh = Math.max(+y(Math.min(c[1], c[4])) - top, 1);
@@ -3572,7 +3593,16 @@ function chartSvg(d){
       h += '<path d="M' + x.toFixed(1) + ' ' + T + 'V' + (T + ph) + '" stroke="#16302a"/><text x="' + x.toFixed(1) + '" y="' + (H - 4) + '" text-anchor="middle" fill="#6f8f85">' + hhmm(c[0]) + '</text>'; }
     h += '<path d="M' + x.toFixed(1) + ' ' + y(c[2]) + 'V' + y(c[3]) + '" stroke="' + col + '"/><rect x="' + (x - step * .35).toFixed(1) + '" y="' + top + '" width="' + (step * .7).toFixed(1) + '" height="' + bh.toFixed(1) + '" fill="' + col + '"/>';
   });
-  lv.forEach(function(x){ h += '<path d="M0 ' + y(x[1]) + 'H' + pw + '" stroke="' + x[2] + '" stroke-dasharray="5 4"/><text x="3" y="' + (+y(x[1]) - 3) + '" fill="' + x[2] + '">' + x[0] + ' ' + x[1].toFixed(2) + '</text>'; });
+  var used = [];
+  lv.forEach(function(x){ h += '<path d="M0 ' + y(x[1]) + 'H' + pw + '" stroke="' + x[2] + '" stroke-dasharray="5 4"/>';
+    var ty = +y(x[1]) - 3; if (used.some(function(u){ return Math.abs(u - ty) < 10; })) { return; } used.push(ty);
+    h += '<text class="lv" x="3" y="' + ty + '" fill="' + x[2] + '">' + x[0] + ' ' + x[1].toFixed(2) + '</text>'; });
+  if (sg && at >= 0) {
+    var ax = (at + .5) * step, buy = sg.side === "BUY", ay = +y(sg.entry), dir = buy ? 1 : -1, ac = buy ? "#00e08a" : "#ff5d5d";
+    var lx = Math.max(46, Math.min(pw - 46, ax)), ly = Math.max(T + 9, Math.min(T + ph - 3, ay + dir * 36 + (buy ? 6 : 0)));
+    h += '<path d="M' + ax.toFixed(1) + ' ' + ay + 'l-8 ' + (dir * 13) + 'h5v' + (dir * 11) + 'h6v' + (-dir * 11) + 'h5z" fill="' + ac + '" stroke="#04090a"/><circle cx="' + ax.toFixed(1) + '" cy="' + ay + '" r="3" fill="#fff"/>'
+      + '<text class="lv" x="' + lx.toFixed(1) + '" y="' + ly + '" text-anchor="middle" fill="' + ac + '" font-weight="700">' + sg.side + ' shu yerdan</text>';
+  }
   var c = v[v.length - 1], col = c[4] >= c[1] ? "#00e08a" : "#ff5d5d";
   h += '<path d="M0 ' + y(c[4]) + 'H' + pw + '" stroke="' + col + '" stroke-dasharray="2 3"/><rect x="' + pw + '" y="' + (+y(c[4]) - 8) + '" width="' + R + '" height="16" fill="' + col + '"/><text x="' + (pw + 5) + '" y="' + (+y(c[4]) + 3.5) + '" fill="#001a10" font-weight="700">' + c[4].toFixed(2) + '</text>';
   h += '<path id="cross" d="" stroke="#6f8f85" stroke-dasharray="3 3"/></svg>';
@@ -3599,7 +3629,17 @@ function ticker(d){
   [["1", "M1"], ["5", "M5"], ["15", "M15"]].forEach(function(t){ h += '<button class="chip' + (st.tf === t[0] ? ' on' : '') + '" data-tf="' + t[0] + '">' + t[1] + '</button>'; });
   h += '</div>';
   if (v.length > 1) { h += '<div id="ohlc" class="mute">' + ohlc(v[v.length - 1]) + '</div>'; }
-  return h + chart + '</div>';
+  h += chart;
+  var g = d.chart;
+  if (g) {
+    var tps = [g.tp1, g.tp2, g.tp3].filter(function(x){ return x !== null; }).map(function(x){ return x.toFixed(2); });
+    h += '<div class="sigbox"><div class="r1"><b class="' + (g.side === "BUY" ? "up" : "dn") + '">' + esc(g.side) + ' ' + g.entry.toFixed(2) + '</b><span class="small">' + esc(g.status) + '</span></div>'
+      + (g.zone_lo !== null ? '<div>Kirish zonasi: ' + g.zone_lo.toFixed(2) + ' – ' + g.zone_hi.toFixed(2) + '</div>' : '')
+      + '<div class="dn">SL: ' + g.sl.toFixed(2) + '</div>' + tps.map(function(x, i){ return '<div class="up">TP' + (i + 1) + ': ' + x + '</div>'; }).join("")
+      + '<div class="mute small">#' + esc(g.id) + ' · ' + esc(g.time) + '</div></div>';
+  }
+  if (st.sig) { h += (d.locked ? '<div class="sigbox">🔒 Signal darajalari faqat obunachilar uchun.<button class="btn" data-tab="plans">Obuna bo‘lish</button></div>' : '') + '<button class="btn ghost" data-live="1">Hozirgi grafikka qaytish</button>'; }
+  return h + '</div>';
 }
 
 function statGrid(x){
@@ -3645,7 +3685,7 @@ function signalCards(d){
     h += '<div class="card"><div class="r1"><span class="' + (buy ? "up" : "dn") + ' pn">' + esc(s.side) + ' ' + esc(s.entry) + '</span><span class="mute small">#' + esc(s.id) + ' · ' + esc(s.time) + '</span></div><ul>'
       + (s.zone ? '<li>Kirish zonasi: ' + esc(s.zone) + '</li>' : '') + '<li>SL: ' + esc(s.sl) + '</li>';
     s.tps.forEach(function(v, i){ h += '<li>TP' + (i + 1) + ': ' + esc(v) + '</li>'; });
-    h += '</ul>' + (s.dolivka ? '<div class="mute small" style="margin-top:8px">➕ Dolivka signali berilgan.</div>' : '') + '</div>';
+    h += '</ul>' + (s.dolivka ? '<div class="mute small" style="margin-top:8px">➕ Dolivka signali berilgan.</div>' : '') + '<button class="btn" data-sig="' + esc(s.id) + '">📈 Terminalda ko‘rish</button></div>';
   }
   if (d.locked) { h += '<div class="card">🔒 Signal darajalari faqat obunachilar uchun.<button class="btn" data-tab="plans">Obuna bo‘lish</button></div>'; }
   return h;
@@ -3656,7 +3696,7 @@ function resultCards(d){
   [["today","Bugun"],["week","7 kun"],["month","30 kun"]].forEach(function(p){ h += '<button class="chip' + (st.stats === p[0] ? ' on' : '') + '" data-stats="' + p[0] + '">' + p[1] + '</button>'; });
   h += '</div>' + statGrid(d.stats[st.stats]) + '<div class="card"><b>Oxirgi natijalar</b>' + (d.history.length ? '' : '<p class="mute">Hozircha yopilgan signal yo‘q.</p>') + '</div>';
   d.history.forEach(function(r){
-    h += '<div class="card item"><div class="r1"><span>#' + esc(r.id) + ' · <b>' + esc(r.side) + '</b></span><span>' + esc(r.status) + (r.pips === null ? '' : ' ' + esc(r.pips) + ' pip') + '</span></div><div class="mute small">' + esc(r.time) + '</div></div>';
+    h += '<div class="card item" data-sig="' + esc(r.id) + '" style="cursor:pointer"><div class="r1"><span>#' + esc(r.id) + ' · <b>' + esc(r.side) + '</b></span><span>' + esc(r.status) + (r.pips === null ? '' : ' ' + esc(r.pips) + ' pip') + '</span></div><div class="mute small">' + esc(r.time) + ' · grafikda ko‘rish ›</div></div>';
   });
   return h + '<div class="card"><b>Strategiya qoidalari</b><ul><li>SL: ' + esc(d.rules.sl) + ' pip. TP: ' + esc(d.rules.tp) + ' pip.</li><li>Muhim USD yangiligidan 30 daqiqa oldin va keyin texnik signal yo‘q.</li><li>Kuniga 3 ta SL dan keyin texnik signal to‘xtaydi.</li><li>Bir vaqtda bitta signal.</li></ul><div class="mute small" style="margin-top:8px">Bu moliyaviy maslahat emas.</div></div>';
 }
@@ -3762,10 +3802,12 @@ function render(){
 }
 
 document.addEventListener("click", function(e){
-  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry],[data-stats],[data-reg],[data-ea],[data-broker],[data-on],[data-off],[data-edit],[data-son],[data-soff],[data-bot],[data-pane],[data-tf]");
+  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry],[data-stats],[data-reg],[data-ea],[data-broker],[data-on],[data-off],[data-edit],[data-son],[data-soff],[data-bot],[data-pane],[data-tf],[data-sig],[data-live]");
   if (!t) { return; }
   if (t.hasAttribute("data-tab")) { setTab(t.getAttribute("data-tab")); }
   else if (t.hasAttribute("data-bot")) { var to = parseInt(t.getAttribute("data-bot"), 10); st.pane = t.getAttribute("data-go") || (to && st.bot === 2 ? "connect" : "how"); st.bot = to; renderRobot(); window.scrollTo(0, 0); }
+  else if (t.hasAttribute("data-sig")) { st.sig = parseInt(t.getAttribute("data-sig"), 10); st.autotf = true; st.bot = 0; st.robot = null; loading(); loadRobot(); window.scrollTo(0, 0); }
+  else if (t.hasAttribute("data-live")) { st.sig = 0; st.autotf = true; loadRobot(); }
   else if (t.hasAttribute("data-tf")) { st.tf = t.getAttribute("data-tf"); renderRobot(); }
   else if (t.hasAttribute("data-pane")) { st.pane = t.getAttribute("data-pane"); renderRobot(); }
   else if (t.hasAttribute("data-stats")) { st.stats = t.getAttribute("data-stats"); renderRobot(); }
@@ -3816,6 +3858,7 @@ document.addEventListener("click", function(e){
 if (!INIT) {
   view.innerHTML = '<div class="card"><b>Telegram ichida oching</b><p class="mute">Bu sahifa faqat Telegram bot ichida ishlaydi. Botda 💎 Obuna tugmasini bosing.</p></div>';
 } else {
+  st.sig = parseInt(new URLSearchParams(window.location.search).get("signal"), 10) || 0; st.autotf = true;
   var want = new URLSearchParams(window.location.search).get("tab");
   setTab(want === "plans" || want === "history" || want === "profile" || want === "referral" ? want : "robot");
 }
@@ -4027,10 +4070,27 @@ async def robot_stats(days: int) -> dict:
     }
 
 
-async def chart_candles(limit: int = 90) -> dict:
+def chart_signal(sig: dict) -> dict:
+    def num(k):
+        return None if sig.get(k) is None else round(sig[k], 2)
+
+    return {
+        "id": sig["id"],
+        "side": sig["side"],
+        "t": int(_parse_ts(sig["created_at"]).timestamp()),
+        "time": fmt_local_dt(sig["created_at"]),
+        "status": GOLD_STATUS_LABEL.get(sig["status"], sig["status"]),
+        "open": sig["status"] == "OPEN",
+        **{k: num(k) for k in ("entry", "zone_lo", "zone_hi", "sl", "tp1", "tp2", "tp3")},
+    }
+
+
+async def chart_candles(limit: int = 90, end: str | None = None) -> dict:
     """1, 5 va 15 daqiqalik shamlar: [ochilish vaqti, o, h, l, c]."""
     async with aiosqlite.connect(DB_NAME) as db:
-        cur = await db.execute("SELECT ts, o, h, l, c FROM bars ORDER BY ts DESC LIMIT ?", (limit * 15,))
+        cur = await db.execute(
+            "SELECT ts, o, h, l, c FROM bars WHERE ts <= ? ORDER BY ts DESC LIMIT ?", (end or "9999", limit * 15)
+        )
         rows = list(reversed(await cur.fetchall()))
     out = {}
     for tf in (1, 5, 15):
@@ -4114,7 +4174,24 @@ async def api_robot(request):
         "trades": scalp["day_trades"] if today else 0,
         "profit": round(scalp["equity"] - scalp["day_start"], 2) if today else 0,
     }
-    data["candles"] = await chart_candles()
+    try:
+        wanted = int((await request.json()).get("signal") or 0)
+    except Exception:
+        wanted = 0
+    shown, end = None, None
+    if can_see:
+        if wanted:
+            async with aiosqlite.connect(DB_NAME) as db:
+                db.row_factory = aiosqlite.Row
+                cur = await db.execute("SELECT * FROM gold_signals WHERE id = ? AND paper = 0", (wanted,))
+                row = await cur.fetchone()
+            shown = dict(row) if row else None
+        else:
+            shown = sig
+    if wanted and shown and shown["status"] != "OPEN" and shown.get("closed_at"):
+        end = (_parse_ts(shown["closed_at"]) + timedelta(minutes=10)).strftime(TS_FMT)
+    data["chart"] = chart_signal(shown) if shown else None
+    data["candles"] = await chart_candles(end=end)
     data["rules"] = {"sl": " / ".join(map(str, SL_STEPS)), "tp": " / ".join(map(str, TP_PIPS))}
     return _api_json({"ok": True, **data})
 
@@ -5063,7 +5140,7 @@ async def cmd_signal(message: Message):
         await send_safe_html(message, f"⚠️ Xuddi shunday signal 2 daqiqa ichida allaqachon berilgan (#{sig['id']}).")
         return
     gold_text = await render_gold_signal(sig)
-    sent, failed = await broadcast(gold_text, "gold")
+    sent, failed = await broadcast(gold_text, "gold", markup=chart_kb(sig))
     await send_safe_html(
         message,
         f"✅ Signal #{sig['id']} yuborildi: {sent} ta, xato: {failed} ta.\n"
@@ -5228,7 +5305,7 @@ async def _wh_gold_signal(payload: dict) -> web.Response:
     if created and payload.get("broadcast", True):
         async def _send_gold_signal_task(s: dict):
             text = await render_gold_signal(s)
-            await broadcast(text, "gold")
+            await broadcast(text, "gold", markup=chart_kb(s))
 
         _spawn(_send_gold_signal_task(sig))
     return web.json_response({"ok": True, "id": sig["id"], "duplicate": not created})
