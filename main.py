@@ -3353,7 +3353,7 @@ if (tg) { try { tg.ready(); tg.expand(); tg.setHeaderColor("#0a0a0c"); tg.setBac
 var INIT = tg ? (tg.initData || "") : "";
 var view = document.getElementById("view");
 var NEWS = [["all","Hammasi"],["CPI","CPI"],["NFP","NFP"],["FOMC","FOMC"],["PPI","PPI"],["CORE_CPI","Core CPI"],["GDP","GDP"]];
-var st = {tab:"plans", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, robot:null, stats:"today", acct:"", edit:false, broker:"exness", form:{password:"", server:"", platform:"mt5", lot:"0.01"}, scalp:{login:"", password:"", server:"", lot:"0.01"}, err:null};
+var st = {tab:"plans", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, robot:null, stats:"today", acct:"", bot:0, edit:false, broker:"exness", form:{password:"", server:"", platform:"mt5", lot:"0.01"}, scalp:{login:"", password:"", server:"", lot:"0.01"}, err:null};
 
 function esc(s){ return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
 function toast(m){ if (tg && tg.showAlert) { tg.showAlert(m); } else { alert(m); } }
@@ -3370,6 +3370,7 @@ function setTab(t){
   st.tab = t; st.err = null;
   Array.prototype.forEach.call(document.querySelectorAll("nav button"), function(b){ b.classList.toggle("on", b.getAttribute("data-tab") === t); });
   if (t === "robot") {
+    st.bot = 0;
     document.getElementById("title").textContent = "XAU/USD Robot";
     document.getElementById("subtitle").textContent = "Botdagi strategiya bo‘yicha ishlaydi";
     loading(); loadRobot(); window.scrollTo(0, 0); return;
@@ -3400,7 +3401,8 @@ function loadRobot(){
   api("/api/robot").then(function(d){ st.robot = d; if (st.tab === "robot") { renderRobot(); } })
     .catch(function(e){ if (st.tab === "robot") { errorCard(e.message); } });
 }
-setInterval(function(){ if (st.tab === "robot" && !document.hidden && st.robot && !(document.activeElement && /^(INPUT|SELECT)$/.test(document.activeElement.tagName))) { loadRobot(); } }, 20000);
+setInterval(function(){ var v = document.querySelector("video"); if (v && v.currentTime > 0 && !v.ended) { return; }
+  if (st.tab === "robot" && !document.hidden && st.robot && !(document.activeElement && /^(INPUT|SELECT)$/.test(document.activeElement.tagName))) { loadRobot(); } }, 20000);
 document.addEventListener("input", function(e){
   if (e.target.id === "acct") { st.acct = e.target.value; }
   var f = e.target.getAttribute("data-f"); if (f) { st.form[f] = e.target.value; }
@@ -3461,8 +3463,36 @@ function mt5Card(m){
     + '<button class="btn" data-reg="1">Tasdiqlashga yuborish</button></div>';
 }
 
+var HOW = {
+  1: ["Bot oltin narxini kuzatadi: likvidlik yig‘ilishi, kuchli impuls yoki muhim yangilik.", "Shart yig‘ilsa signal chiqadi va ulangan hisobingizda savdo SL va TP bilan ochiladi.", "Narx foydaga yurib ortga qaytsa, SL kirish narxiga ko‘chiriladi.", "TP1 dan oldin shu tomonga yana kuchli harakat bo‘lsa, bir marta dolivka ochiladi.", "Savdo TP1, SL yoki 3 soat tugashi bilan yopiladi. Keyin robot keyingi signalni kutadi."],
+  2: ["Tez robot alohida hisobingizdagi oltin narxini har bir necha soniyada tekshiradi.", "Narx qisqa vaqtda bir tomonga $0.15 yursa, o‘sha tomonga bitta savdo ochadi.", "Har savdoda TP va SL $0.80 masofada turadi.", "2 daqiqada yopilmagan savdoni robot o‘zi yopadi va yana kuzatadi.", "Kuniga 500 tagacha savdo. Mablag‘ 10% kamaysa, ertagacha to‘xtaydi. Dushanba–juma 12:00–01:00 (Toshkent), muhim yangilik paytida kirmaydi."]
+};
+
+function howCard(n){
+  var h = '<div class="card"><b>Qanday ishlaydi</b>';
+  HOW[n].forEach(function(x, i){ h += '<div style="display:flex;gap:12px;margin-top:12px"><span class="tag" style="align-self:flex-start">' + (i + 1) + '</span><span>' + esc(x) + '</span></div>'; });
+  return h + '</div>';
+}
+
+function robotList(d){
+  var on = function(x){ return x.status === "on" ? '<span class="up small">✅ Ulangan</span>' : ""; };
+  var card = function(n, name, text, state){
+    return '<div class="card" data-bot="' + n + '" style="cursor:pointer"><div class="r1"><b>' + name + '</b>' + state + '</div><div class="mute small" style="margin-top:6px">' + text + '</div><button class="btn ghost">Batafsil va ulash →</button></div>';
+  };
+  return '<div class="card hero"><span class="tag">🤖 Robotlar</span><h2>Robotni tanlang</h2><div class="mute">Har biri alohida hisobga ulanadi.</div></div>'
+    + card(1, "🤖 1. Signal robot", "Bot signallari bo‘yicha savdo ochadi. Bir vaqtda bitta signal.", on(d.cloud))
+    + card(2, "⚡ 2. Tez robot", "Qisqa va ko‘p savdolar (skalping). Xavfi juda yuqori.", on(d.scalp))
+    + '<div class="card"><b>🎬 Hisobni robotga ulash videosi</b><video controls playsinline preload="metadata" poster="/video/ulash.jpg" src="/video/ulash.mp4" style="width:100%;margin-top:12px;border-radius:14px;background:#000"></video></div>';
+}
+
 function renderRobot(){
   var d = st.robot, h = "", s = d.signal;
+  if (!st.bot) { view.innerHTML = robotList(d); return; }
+  h += '<button class="btn ghost" data-bot="0" style="margin:0 0 12px">← Robotlar</button>' + howCard(st.bot);
+  if (st.bot === 2) {
+    h += scalpCard(d.scalp) || '<div class="card">Tez robotni ulash uchun avval 1-robot bo‘limida hisobingizni tasdiqlating.<button class="btn" data-bot="1">Hisobni tasdiqlatish</button></div>';
+    view.innerHTML = h; return;
+  }
   var states = {
     open: ["Signal ochiq", "TP yoki SL bo‘lguncha yangi signal berilmaydi."],
     expected: [d.expected ? d.expected + " signal kutilyapti" : "Signal kutilyapti", "Narx muhim zonaga yaqinlashdi, tasdiq kutilmoqda."],
@@ -3483,7 +3513,6 @@ function renderRobot(){
   if (d.locked) { h += '<div class="card">🔒 Signal darajalari faqat obunachilar uchun.<button class="btn" data-tab="plans">Obuna bo‘lish</button></div>'; }
   h += cloudCard(d.cloud, d.mt5);
   h += mt5Card(d.mt5);
-  h += scalpCard(d.scalp);
   h += '<div class="seg">';
   [["today","Bugun"],["week","7 kun"],["month","30 kun"]].forEach(function(p){ h += '<button class="chip' + (st.stats === p[0] ? ' on' : '') + '" data-stats="' + p[0] + '">' + p[1] + '</button>'; });
   var x = d.stats[st.stats];
@@ -3579,9 +3608,10 @@ function render(){
 }
 
 document.addEventListener("click", function(e){
-  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry],[data-stats],[data-reg],[data-ea],[data-broker],[data-on],[data-off],[data-edit],[data-son],[data-soff]");
+  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry],[data-stats],[data-reg],[data-ea],[data-broker],[data-on],[data-off],[data-edit],[data-son],[data-soff],[data-bot]");
   if (!t) { return; }
   if (t.hasAttribute("data-tab")) { setTab(t.getAttribute("data-tab")); }
+  else if (t.hasAttribute("data-bot")) { st.bot = parseInt(t.getAttribute("data-bot"), 10); renderRobot(); window.scrollTo(0, 0); }
   else if (t.hasAttribute("data-stats")) { st.stats = t.getAttribute("data-stats"); renderRobot(); }
   else if (t.hasAttribute("data-broker")) { st.broker = t.getAttribute("data-broker"); renderRobot(); }
   else if (t.hasAttribute("data-edit")) { st.edit = t.getAttribute("data-edit") === "1"; st.acct = ""; renderRobot(); }
@@ -4256,6 +4286,16 @@ async def api_scalp_disconnect(request):
         return _api_json({"ok": False, "error": "Telegram orqali oching"}, 401)
     await mt5_cloud.disconnect(DB_NAME, int(user["id"]), mt5_scalp.TABLE)
     return _api_json({"ok": True})
+
+
+MEDIA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "media")
+
+
+async def media_file(request):
+    name = request.match_info["name"]
+    if name not in ("ulash.mp4", "ulash.jpg"):
+        raise web.HTTPNotFound()
+    return web.FileResponse(os.path.join(MEDIA_DIR, name))
 
 
 async def api_cloud_connect(request):
@@ -5107,6 +5147,7 @@ async def start_web() -> web.AppRunner:
     app.router.add_post("/api/mt5/register", api_mt5_register)
     app.router.add_post("/api/mt5/file", api_mt5_file)
     app.router.add_get("/api/mt5/signal", api_mt5_signal)
+    app.router.add_get("/video/{name}", media_file)
     app.router.add_post("/api/cloud/connect", api_cloud_connect)
     app.router.add_post("/api/cloud/disconnect", api_cloud_disconnect)
     app.router.add_post("/api/scalp/connect", api_scalp_connect)
