@@ -36,6 +36,7 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 import mt5_cloud
+import mt5_scalp
 from support_handlers import is_support_waiting, register_support_handlers
 
 load_dotenv()
@@ -3352,7 +3353,7 @@ if (tg) { try { tg.ready(); tg.expand(); tg.setHeaderColor("#0a0a0c"); tg.setBac
 var INIT = tg ? (tg.initData || "") : "";
 var view = document.getElementById("view");
 var NEWS = [["all","Hammasi"],["CPI","CPI"],["NFP","NFP"],["FOMC","FOMC"],["PPI","PPI"],["CORE_CPI","Core CPI"],["GDP","GDP"]];
-var st = {tab:"plans", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, robot:null, stats:"today", acct:"", edit:false, broker:"exness", form:{password:"", server:"", platform:"mt5", lot:"0.01"}, err:null};
+var st = {tab:"plans", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, robot:null, stats:"today", acct:"", edit:false, broker:"exness", form:{password:"", server:"", platform:"mt5", lot:"0.01"}, scalp:{login:"", password:"", server:"", lot:"0.01"}, err:null};
 
 function esc(s){ return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
 function toast(m){ if (tg && tg.showAlert) { tg.showAlert(m); } else { alert(m); } }
@@ -3403,6 +3404,7 @@ setInterval(function(){ if (st.tab === "robot" && !document.hidden && st.robot &
 document.addEventListener("input", function(e){
   if (e.target.id === "acct") { st.acct = e.target.value; }
   var f = e.target.getAttribute("data-f"); if (f) { st.form[f] = e.target.value; }
+  var q = e.target.getAttribute("data-s"); if (q) { st.scalp[q] = e.target.value; }
 });
 
 function cloudCard(c, m){
@@ -3419,6 +3421,22 @@ function cloudCard(c, m){
     + '<input data-f="lot" inputmode="decimal" placeholder="Lot" value="' + esc(st.form.lot) + '"' + inp + '>'
     + '<button class="btn" data-on="1">⚡ Robotni ulash</button>'
     + '<div class="mute small" style="margin-top:8px">Parolingiz MetaApi bulut xizmatiga yuboriladi, botda saqlanmaydi. Robot hisobingizda o‘zi savdo ochadi: pulingizni yo‘qotishingiz mumkin, foyda kafolatlanmaydi. Avval demo hisobda sinang.</div></div>';
+}
+
+function scalpCard(c){
+  if (!c.available) { return ""; }
+  var h = '<div class="card"><b>⚡ Tez robot (skalping)</b>';
+  if (c.status === "on") { return h + '<p>✅ Ulangan: hisob ' + esc(c.login) + ', lot ' + esc(c.lot) + '</p><p>Bugun: ' + esc(c.trades) + ' ta savdo, natija ' + esc(c.profit) + '</p><button class="btn ghost" data-soff="1">Tez robotni uzish</button></div>'; }
+  if (c.status === "connecting" || c.status === "removing") { return h + '<p class="mute">⏳ ' + (c.status === "connecting" ? "Ulanmoqda, 1-3 daqiqa kuting…" : "Uzilmoqda…") + '</p><button class="btn ghost" data-soff="1">Bekor qilish</button></div>'; }
+  var inp = ' style="width:100%;margin-top:8px;padding:14px;border-radius:14px;border:1px solid var(--line);background:#0c0d10;color:var(--text);font:inherit;font-size:16px"';
+  if (c.status === "error") { h += '<p class="dn">' + esc(c.error) + '</p>'; }
+  return h + '<p class="mute small">Alohida MT5 hisob kerak. Kuniga 500 tagacha qisqa savdo. ' + (c.admin ? 'Siz admin sifatida istalgan hisobni ulay olasiz.' : 'Faqat demo hisobda ishlaydi.') + '</p>'
+    + '<input data-s="login" inputmode="numeric" maxlength="12" placeholder="Hisob raqami" value="' + esc(st.scalp.login) + '"' + inp + '>'
+    + '<input data-s="server" autocapitalize="off" placeholder="Server nomi" value="' + esc(st.scalp.server) + '"' + inp + '>'
+    + '<input data-s="password" type="password" autocomplete="off" placeholder="Savdo paroli" value="' + esc(st.scalp.password) + '"' + inp + '>'
+    + '<input data-s="lot" inputmode="decimal" placeholder="Lot" value="' + esc(st.scalp.lot) + '"' + inp + '>'
+    + '<button class="btn" data-son="1">⚡ Tez robotni ulash</button>'
+    + '<div class="mute small" style="margin-top:8px">Juda xavfli: ko‘p savdoda spred xarajati katta bo‘ladi va pul tez yo‘qolishi mumkin. Foyda tekshirilmagan.</div></div>';
 }
 
 function mt5Card(m){
@@ -3465,6 +3483,7 @@ function renderRobot(){
   if (d.locked) { h += '<div class="card">🔒 Signal darajalari faqat obunachilar uchun.<button class="btn" data-tab="plans">Obuna bo‘lish</button></div>'; }
   h += cloudCard(d.cloud, d.mt5);
   h += mt5Card(d.mt5);
+  h += scalpCard(d.scalp);
   h += '<div class="seg">';
   [["today","Bugun"],["week","7 kun"],["month","30 kun"]].forEach(function(p){ h += '<button class="chip' + (st.stats === p[0] ? ' on' : '') + '" data-stats="' + p[0] + '">' + p[1] + '</button>'; });
   var x = d.stats[st.stats];
@@ -3560,7 +3579,7 @@ function render(){
 }
 
 document.addEventListener("click", function(e){
-  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry],[data-stats],[data-reg],[data-ea],[data-broker],[data-on],[data-off],[data-edit]");
+  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry],[data-stats],[data-reg],[data-ea],[data-broker],[data-on],[data-off],[data-edit],[data-son],[data-soff]");
   if (!t) { return; }
   if (t.hasAttribute("data-tab")) { setTab(t.getAttribute("data-tab")); }
   else if (t.hasAttribute("data-stats")) { st.stats = t.getAttribute("data-stats"); renderRobot(); }
@@ -3577,6 +3596,14 @@ document.addEventListener("click", function(e){
   else if (t.hasAttribute("data-off")) {
     t.disabled = true;
     api("/api/cloud/disconnect").then(function(){ loadRobot(); }).catch(function(err){ t.disabled = false; toast(err.message); });
+  }
+  else if (t.hasAttribute("data-son")) {
+    t.disabled = true;
+    api("/api/scalp/connect", st.scalp).then(function(){ st.scalp.password = ""; loadRobot(); }).catch(function(err){ t.disabled = false; toast(err.message); });
+  }
+  else if (t.hasAttribute("data-soff")) {
+    t.disabled = true;
+    api("/api/scalp/disconnect").then(function(){ loadRobot(); }).catch(function(err){ t.disabled = false; toast(err.message); });
   }
   else if (t.hasAttribute("data-ea")) {
     t.disabled = true;
@@ -3868,6 +3895,18 @@ async def api_robot(request):
         "error": cloud["error"] if cloud else None,
         "lot": cloud["lot"] if cloud else None,
     }
+    scalp = await mt5_cloud.get(DB_NAME, int(user["id"]), mt5_scalp.TABLE) if mt5_cloud.enabled() else None
+    today = scalp and scalp["day"] == utc_now().strftime("%Y-%m-%d")
+    data["scalp"] = {
+        "available": mt5_cloud.enabled() and await scalp_allowed(int(user["id"])),
+        "admin": int(user["id"]) in ADMIN_IDS,
+        "status": scalp["status"] if scalp else None,
+        "error": scalp["error"] if scalp else None,
+        "login": scalp["login"] if scalp else None,
+        "lot": scalp["lot"] if scalp else None,
+        "trades": scalp["day_trades"] if today else 0,
+        "profit": round(scalp["equity"] - scalp["day_start"], 2) if today else 0,
+    }
     data["rules"] = {"sl": " / ".join(map(str, SL_STEPS)), "tp": " / ".join(map(str, TP_PIPS))}
     return _api_json({"ok": True, **data})
 
@@ -4143,6 +4182,82 @@ async def cloud_loop():
             log.exception("Bulut sikli xatosi")
 
 
+async def scalp_allowed(uid: int) -> bool:
+    if uid in ADMIN_IDS:
+        return True
+    acc = await mt5_get(uid)
+    return bool(acc and acc["status"] == "approved" and await can_see_signals(uid))
+
+
+async def scalp_loop():
+    while True:
+        await asyncio.sleep(3)
+        if not mt5_cloud.enabled():
+            continue
+        try:
+            now = utc_now()
+            hours = now.weekday() < 5 and TRADE_START_UTC <= now.hour < TRADE_END_UTC
+            entries = hours and not await news_blackout()
+            await mt5_scalp.tick(DB_NAME, now.strftime("%Y-%m-%d"), entries, scalp_allowed, ADMIN_IDS, cloud_notify)
+        except Exception:
+            log.exception("Tez robot sikli xatosi")
+
+
+async def api_scalp_connect(request):
+    user = await _api_user(request)
+    if not user:
+        return _api_json({"ok": False, "error": "Telegram orqali oching"}, 401)
+    uid = int(user["id"])
+    if not mt5_cloud.enabled() or not await scalp_allowed(uid):
+        return _api_json({"ok": False, "error": "Avval hisobingiz tasdiqlanishi va obuna faol bo‘lishi kerak"}, 403)
+    body = await _api_body(request)
+    login = str(body.get("login", "")).strip()
+    password = str(body.get("password", ""))
+    server = str(body.get("server", "")).strip()
+    try:
+        lot = round(float(str(body.get("lot", "0.01")).replace(",", ".")), 2)
+    except ValueError:
+        lot = 0
+    broker = next((b for b in MT5_BROKERS if b in server.lower()), None)
+    if not (login.isascii() and login.isdigit() and 5 <= len(login) <= 12) or not (0 < len(password) <= 100):
+        return _api_json({"ok": False, "error": "Hisob raqami va parolni yozing"}, 400)
+    if len(server) > 60 or not broker:
+        return _api_json({"ok": False, "error": "Server Exness yoki AMarkets serveri bo‘lishi kerak"}, 400)
+    if not 0.01 <= lot <= mt5_scalp.MAX_LOT:
+        return _api_json({"ok": False, "error": f"Lot 0.01 dan {mt5_scalp.MAX_LOT:g} gacha bo‘lsin"}, 400)
+    main_acc = await mt5_get(uid)
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute("SELECT 1 FROM mt5_scalp WHERE login = ? AND user_id != ?", (login, uid))
+        taken = await cur.fetchone()
+        cur = await db.execute("SELECT 1 FROM mt5_cloud WHERE login = ?", (login,))
+        if taken or await cur.fetchone() or (main_acc and main_acc["account"] == login):
+            return _api_json({"ok": False, "error": "Tez robotga alohida hisob kerak"}, 400)
+        cur = await db.execute("SELECT status, account_id FROM mt5_scalp WHERE user_id = ?", (uid,))
+        old = await cur.fetchone()
+        if old and (old[0] != "error" or old[1]):
+            return _api_json({"ok": False, "error": "Tez robot allaqachon ulangan. Avval uzing."}, 400)
+        await db.execute(
+            "INSERT OR REPLACE INTO mt5_scalp (user_id, broker, login, lot, status) VALUES (?, ?, ?, ?, 'connecting')",
+            (uid, broker, login, lot),
+        )
+        await db.commit()
+    _spawn(
+        mt5_cloud.connect(
+            DB_NAME, uid, broker, login, password, server, "mt5", lot, cloud_notify,
+            table=mt5_scalp.TABLE, magic=mt5_scalp.MAGIC, done_text=f"✅ Tez robot ulandi (lot {lot}).",
+        )
+    )
+    return _api_json({"ok": True})
+
+
+async def api_scalp_disconnect(request):
+    user = await _api_user(request)
+    if not user:
+        return _api_json({"ok": False, "error": "Telegram orqali oching"}, 401)
+    await mt5_cloud.disconnect(DB_NAME, int(user["id"]), mt5_scalp.TABLE)
+    return _api_json({"ok": True})
+
+
 async def api_cloud_connect(request):
     user = await _api_user(request)
     if not user:
@@ -4151,6 +4266,10 @@ async def api_cloud_connect(request):
     acc = await mt5_get(uid)
     if not mt5_cloud.enabled() or not acc or not await cloud_allowed(uid, acc["account"]):
         return _api_json({"ok": False, "error": "Avval hisobingiz tasdiqlanishi va obuna faol bo‘lishi kerak"}, 403)
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute("SELECT 1 FROM mt5_scalp WHERE login = ?", (acc["account"],))
+        if await cur.fetchone():
+            return _api_json({"ok": False, "error": "Bu hisobda Tez robot ishlayapti. Boshqa hisob kerak."}, 400)
     body = await _api_body(request)
     password = str(body.get("password", ""))
     server = str(body.get("server", "")).strip()
@@ -4990,6 +5109,8 @@ async def start_web() -> web.AppRunner:
     app.router.add_get("/api/mt5/signal", api_mt5_signal)
     app.router.add_post("/api/cloud/connect", api_cloud_connect)
     app.router.add_post("/api/cloud/disconnect", api_cloud_disconnect)
+    app.router.add_post("/api/scalp/connect", api_scalp_connect)
+    app.router.add_post("/api/scalp/disconnect", api_scalp_disconnect)
     app.router.add_post("/api/subscribe", api_subscribe)
     app.router.add_post("/api/history", api_history)
     app.router.add_post("/api/send_pdf", api_send_pdf)
@@ -5003,6 +5124,7 @@ async def start_web() -> web.AppRunner:
 async def main():
     await init_db()
     await mt5_cloud.init(DB_NAME)
+    await mt5_scalp.init(DB_NAME)
     await load_bars()
     await setup_commands()
     await setup_menu_button()
@@ -5014,6 +5136,7 @@ async def main():
     _spawn(news_loop())
     _spawn(price_poll_loop())
     _spawn(cloud_loop())
+    _spawn(scalp_loop())
     register_support_handlers(
         dp=dp,
         bot=bot,

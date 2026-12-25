@@ -51,10 +51,10 @@ async def init(db_path: str):
         await db.commit()
 
 
-async def get(db_path: str, uid: int) -> dict | None:
+async def get(db_path: str, uid: int, table: str = "mt5_cloud") -> dict | None:
     async with aiosqlite.connect(db_path) as db:
         db.row_factory = aiosqlite.Row
-        cur = await db.execute("SELECT * FROM mt5_cloud WHERE user_id = ?", (uid,))
+        cur = await db.execute(f"SELECT * FROM {table} WHERE user_id = ?", (uid,))
         row = await cur.fetchone()
         return dict(row) if row else None
 
@@ -77,13 +77,14 @@ def _session():
 
 
 async def connect(db_path: str, uid: int, broker: str, login: str, password: str, server: str, platform: str,
-                  lot: float, notify, retry_wait: float = 30):
+                  lot: float, notify, retry_wait: float = 30,
+                  table: str = "mt5_cloud", magic: int = MAGIC, done_text: str | None = None):
     """Fonda ishlaydi: hisobni MetaApi'ga qo‘shadi. Bazada avval 'connecting' qatori bo‘lishi kerak."""
     try:
         async with _session() as s:
             headers = {"transaction-id": secrets.token_hex(16)}
             body = {"login": login, "password": password, "name": f"tg-{uid}", "server": server,
-                    "platform": platform, "magic": MAGIC}
+                    "platform": platform, "magic": magic}
             for _ in range(10):
                 status, data = await _request(s, "POST", f"{PROVISION_URL}/users/current/accounts", body, headers)
                 if status != 202:
@@ -92,7 +93,7 @@ async def connect(db_path: str, uid: int, broker: str, login: str, password: str
             if status != 201 or not data or not data.get("id"):
                 raise CloudError(_explain(data))
             account_id = data["id"]
-            stored = await _execute(db_path, "UPDATE mt5_cloud SET account_id = ? WHERE user_id = ? AND login = ?",
+            stored = await _execute(db_path, f"UPDATE {table} SET account_id = ? WHERE user_id = ? AND login = ?",
                                     (account_id, uid, login))
             if not stored:  # foydalanuvchi shu orada bekor qilgan
                 await _request(s, "DELETE", f"{PROVISION_URL}/users/current/accounts/{account_id}")
@@ -101,13 +102,13 @@ async def connect(db_path: str, uid: int, broker: str, login: str, password: str
             region = (info or {}).get("region")
             if status != 200 or not region:
                 raise CloudError("Hisob ma’lumotini olib bo‘lmadi")
-            await _execute(db_path, "UPDATE mt5_cloud SET region = ?, status = 'on', error = NULL WHERE user_id = ?",
+            await _execute(db_path, f"UPDATE {table} SET region = ?, status = 'on', error = NULL WHERE user_id = ?",
                            (region, uid))
-        await notify(uid, f"✅ Robot ulandi. Keyingi signaldan savdo avtomatik ochiladi (lot {lot}).")
+        await notify(uid, done_text or f"✅ Robot ulandi. Keyingi signaldan savdo avtomatik ochiladi (lot {lot}).")
     except Exception as e:
         reason = str(e) if isinstance(e, CloudError) else "Bulut xizmati javob bermadi"
         log.warning("Bulutga ulanmadi (%s): %s", uid, type(e).__name__)
-        await _execute(db_path, "UPDATE mt5_cloud SET status = 'error', error = ? WHERE user_id = ?", (reason, uid))
+        await _execute(db_path, f"UPDATE {table} SET status = 'error', error = ? WHERE user_id = ?", (reason, uid))
         await notify(uid, f"❌ Robot ulanmadi: {reason}")
 
 
@@ -122,9 +123,9 @@ def _explain(data) -> str:
     }.get(code, "Hisobni ulab bo‘lmadi, keyinroq urinib ko‘ring")
 
 
-async def disconnect(db_path: str, uid: int) -> bool:
+async def disconnect(db_path: str, uid: int, table: str = "mt5_cloud") -> bool:
     """MetaApi'dagi hisobni o‘chiradi (to‘lov to‘xtaydi). Ochiq savdolar SL/TP bilan qoladi."""
-    row = await get(db_path, uid)
+    row = await get(db_path, uid, table)
     if not row:
         return True
     if row["account_id"]:
@@ -134,9 +135,9 @@ async def disconnect(db_path: str, uid: int) -> bool:
         except Exception:
             status = 0
         if status not in (200, 204, 404):
-            await _execute(db_path, "UPDATE mt5_cloud SET status = 'removing' WHERE user_id = ?", (uid,))
+            await _execute(db_path, f"UPDATE {table} SET status = 'removing' WHERE user_id = ?", (uid,))
             return False
-    await _execute(db_path, "DELETE FROM mt5_cloud WHERE user_id = ?", (uid,))
+    await _execute(db_path, f"DELETE FROM {table} WHERE user_id = ?", (uid,))
     return True
 
 
