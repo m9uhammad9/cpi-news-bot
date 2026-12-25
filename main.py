@@ -3369,8 +3369,9 @@ nav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.6;st
 .dot{display:inline-block;width:7px;height:7px;background:var(--green);margin-right:6px;animation:blink 1.2s infinite}
 .dot.off{background:var(--mute);animation:none}
 .ticker b{font-size:40px;letter-spacing:-1px;font-variant-numeric:tabular-nums;display:block;margin-top:4px}
-.chart{display:block;margin-top:6px;font-size:10px;touch-action:pan-y}
-.tfs{display:flex;gap:6px;margin-top:10px}.tfs .chip{padding:4px 12px;font:inherit;font-size:12px}
+.chart{display:block;margin-top:6px;font-size:10px}
+#chartbox{touch-action:pan-y;user-select:none;-webkit-user-select:none}#chartbox *{touch-action:pan-y}
+.tfs{display:flex;gap:6px;margin-top:10px}.tfs .grow{flex:1}.tfs .chip{padding:4px 11px;font:inherit;font-size:12px}
 .chart .lv{paint-order:stroke;stroke:#04090a;stroke-width:3px}
 .sigbox{border-top:1px solid var(--line);margin-top:10px;padding-top:10px;line-height:1.7}
 .ticker .sigbox b{display:inline;font-size:18px;letter-spacing:0}
@@ -3410,7 +3411,7 @@ if (tg) { try { tg.ready(); tg.expand(); tg.setHeaderColor("#04090a"); tg.setBac
 var INIT = tg ? (tg.initData || "") : "";
 var view = document.getElementById("view");
 var NEWS = [["all","Hammasi"],["CPI","CPI"],["NFP","NFP"],["FOMC","FOMC"],["PPI","PPI"],["CORE_CPI","Core CPI"],["GDP","GDP"]];
-var st = {tf: "1", sig:0, autotf:false, tab:"robot", pane:"how", view:"", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, robot:null, stats:"today", acct:"", bot:0, edit:false, broker:"exness", form:{password:"", server:"", platform:"mt5", lot:"0.01"}, scalp:{login:"", password:"", server:"", lot:"0.01"}, err:null};
+var st = {tf: "1", zoom:6, off:0, big:false, sig:0, autotf:false, tab:"robot", pane:"how", view:"", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, robot:null, stats:"today", acct:"", bot:0, edit:false, broker:"exness", form:{password:"", server:"", platform:"mt5", lot:"0.01"}, scalp:{login:"", password:"", server:"", lot:"0.01"}, err:null};
 
 function esc(s){ return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
 function toast(m){ if (tg && tg.showAlert) { tg.showAlert(m); } else { alert(m); } }
@@ -3459,7 +3460,7 @@ function loadRobot(){
     if (st.autotf && d.chart) { var age = (d.chart.open ? Date.now() / 1000 - d.chart.t : 600) / 60; st.tf = age < 35 ? "1" : age < 200 ? "5" : "15"; st.autotf = false; } if (st.tab === "robot") { renderRobot(); } })
     .catch(function(e){ if (st.tab === "robot") { errorCard(e.message); } });
 }
-setInterval(function(){ var v = document.querySelector("video"); if (v && v.currentTime > 0 && !v.ended) { return; }
+setInterval(function(){ var v = document.querySelector("video"); if (grab || (v && v.currentTime > 0 && !v.ended)) { return; }
   if (st.tab === "robot" && !document.hidden && st.robot && !(document.activeElement && /^(INPUT|SELECT)$/.test(document.activeElement.tagName))) { loadRobot(); } }, 20000);
 document.addEventListener("input", function(e){
   if (e.target.id === "acct") { st.acct = e.target.value; }
@@ -3567,8 +3568,10 @@ function hhmm(t){ var x = new Date(t * 1000); return ("0" + x.getHours()).slice(
 function chartSvg(d){
   var all = (d.candles || {})[st.tf] || [];
   if (all.length < 2) { return '<p class="mute small">' + (st.sig ? "Bu signal vaqtidagi narxlar saqlanmagan." : "Grafik uchun narxlar yig‘ilyapti.") + '</p>'; }
-  var W = Math.max((view.clientWidth || 390) - 52, 240), H = 250, R = 54, T = 6, B = 18, pw = W - R, ph = H - T - B;
-  var v = all.slice(-Math.floor(pw / 6)), step = pw / Math.max(v.length, 30), lv = [], sg = d.chart;
+  var W = Math.max((view.clientWidth || 390) - 52, 240), H = st.big ? 460 : 250, R = 54, T = 6, B = 18, pw = W - R, ph = H - T - B;
+  var n = Math.max(10, Math.floor(pw / st.zoom));
+  st.off = Math.max(0, Math.min(st.off, all.length - Math.min(n, all.length)));
+  var end = all.length - Math.round(st.off), v = all.slice(Math.max(0, end - n), end), step = pw / Math.max(v.length, Math.min(n, 30)), lv = [], sg = d.chart;
   if (sg) { lv = [["KIRISH", sg.entry, "#e6f4ee"], ["SL", sg.sl, "#ff5d5d"], ["TP1", sg.tp1, "#00e08a"], ["TP2", sg.tp2, "#00e08a"], ["TP3", sg.tp3, "#00e08a"]].filter(function(x){ return x[1] !== null; }); }
   var lo = Infinity, hi = -Infinity;
   v.forEach(function(c){ lo = Math.min(lo, c[3]); hi = Math.max(hi, c[2]); });
@@ -3579,17 +3582,17 @@ function chartSvg(d){
   for (var g = 0; g < 5; g++) { var p = lo + (hi - lo) * (g + .5) / 5;
     h += '<path d="M0 ' + y(p) + 'H' + pw + '" stroke="#16302a"/><text x="' + (pw + 5) + '" y="' + (+y(p) + 3) + '" fill="#6f8f85">' + p.toFixed(2) + '</text>'; }
   var at = -1;
-  if (sg && sg.t >= v[0][0]) { v.forEach(function(c, i){ if (c[0] <= sg.t) { at = i; } }); }
-  if (sg) {
+  if (sg && sg.t >= v[0][0] && sg.t < v[v.length - 1][0] + st.tf * 60) { v.forEach(function(c, i){ if (c[0] <= sg.t) { at = i; } }); }
+  if (sg && sg.t < v[v.length - 1][0] + st.tf * 60) {
     var x0 = at < 0 ? 0 : (at + .5) * step, far = sg.tp3 !== null ? sg.tp3 : sg.tp2;
     var band = function(a, b, col, o){ h += '<rect x="' + x0.toFixed(1) + '" y="' + y(Math.max(a, b)) + '" width="' + (pw - x0).toFixed(1) + '" height="' + Math.abs(y(a) - y(b)).toFixed(1) + '" fill="' + col + '" fill-opacity="' + o + '"/>'; };
     band(sg.entry, far, "#00e08a", .09); band(sg.entry, sg.sl, "#ff5d5d", .11);
     if (sg.zone_lo !== null && sg.zone_hi !== null) { band(sg.zone_lo, sg.zone_hi, "#e6f4ee", .16); }
   }
-  var last = -99;
+  var last = -99, gap = [5, 10, 15, 30, 60, 120, 240, 480].filter(function(m){ return m >= st.tf && m / st.tf * step >= 48; })[0] || 960;
   v.forEach(function(c, i){
     var x = (i + .5) * step, col = c[4] >= c[1] ? "#00e08a" : "#ff5d5d", top = +y(Math.max(c[1], c[4])), bh = Math.max(+y(Math.min(c[1], c[4])) - top, 1);
-    if (new Date(c[0] * 1000).getMinutes() % (st.tf === "1" ? 10 : st.tf === "5" ? 30 : 60) === 0 && x - last > 46 && x > 16 && x < pw - 16) { last = x;
+    if (Math.round(c[0] / 60 - new Date(c[0] * 1000).getTimezoneOffset()) % gap === 0 && x - last > 46 && x > 16 && x < pw - 16) { last = x;
       h += '<path d="M' + x.toFixed(1) + ' ' + T + 'V' + (T + ph) + '" stroke="#16302a"/><text x="' + x.toFixed(1) + '" y="' + (H - 4) + '" text-anchor="middle" fill="#6f8f85">' + hhmm(c[0]) + '</text>'; }
     h += '<path d="M' + x.toFixed(1) + ' ' + y(c[2]) + 'V' + y(c[3]) + '" stroke="' + col + '"/><rect x="' + (x - step * .35).toFixed(1) + '" y="' + top + '" width="' + (step * .7).toFixed(1) + '" height="' + bh.toFixed(1) + '" fill="' + col + '"/>';
   });
@@ -3617,19 +3620,53 @@ function crosshair(e){
   svg.querySelector("#cross").setAttribute("d", "M" + cx + " 0V" + s.h);
   document.getElementById("ohlc").textContent = ohlc(s.v[i]);
 }
-document.addEventListener("pointerdown", crosshair);
-document.addEventListener("pointermove", crosshair);
+
+function change(){
+  var v = st.shown.v, ch = v[v.length - 1][4] - v[0][1];
+  return '<span class="small ' + (ch >= 0 ? "up" : "dn") + '">' + (ch >= 0 ? "▲ +" : "▼ ") + ch.toFixed(2) + '$</span><span class="mute small"> ko‘rinayotgan qismda</span>';
+}
+function redraw(){
+  var box = document.getElementById("chartbox"); if (!box || !st.robot) { return; }
+  box.innerHTML = chartSvg(st.robot);
+  var v = st.shown.v;
+  document.getElementById("chg").innerHTML = change();
+  document.getElementById("ohlc").textContent = ohlc(v[v.length - 1]);
+}
+function zoomBy(k){ st.zoom = Math.max(2, Math.min(30, st.zoom * k)); redraw(); }
+var touches = {}, grab = null;
+function inChart(e){ return e.target.closest && e.target.closest("#chartbox"); }
+function spread(){ var p = Object.keys(touches).map(function(k){ return touches[k]; }); return p.length > 1 ? Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y) : 0; }
+document.addEventListener("pointerdown", function(e){
+  if (!inChart(e)) { return; }
+  touches[e.pointerId] = {x: e.clientX, y: e.clientY};
+  grab = {x: e.clientX, off: st.off, zoom: st.zoom, far: spread()};
+  crosshair(e);
+});
+document.addEventListener("pointermove", function(e){
+  if (!touches[e.pointerId]) { if (e.pointerType === "mouse") { crosshair(e); } return; }
+  touches[e.pointerId] = {x: e.clientX, y: e.clientY};
+  var far = spread();
+  if (far && grab.far) { st.zoom = Math.max(2, Math.min(30, grab.zoom * far / grab.far)); redraw(); }
+  else if (!far && Math.abs(e.clientX - grab.x) > 6) { st.off = Math.max(0, grab.off + (e.clientX - grab.x) / st.shown.step); redraw(); }
+});
+function release(e){
+  delete touches[e.pointerId];
+  var k = Object.keys(touches)[0];
+  grab = k ? {x: touches[k].x, off: st.off, zoom: st.zoom, far: 0} : null;
+}
+document.addEventListener("pointerup", release);
+document.addEventListener("pointercancel", release);
+document.addEventListener("wheel", function(e){ if (inChart(e)) { e.preventDefault(); zoomBy(e.deltaY < 0 ? 1.15 : 1 / 1.15); } }, {passive: false});
 
 function ticker(d){
   var v = (d.candles || {})[st.tf] || [], h = '<div class="card ticker"><div class="r1"><span class="mute small"><span class="dot' + (d.state === "closed" || d.state === "no_data" ? " off" : "") + '"></span>OLTIN · XAU/USD</span><span class="mute small">' + esc(d.price_time || "") + '</span></div><b>' + esc(d.price || "—") + '</b>';
   var chart = chartSvg(d);
-  if (v.length > 1) { var shown = st.shown.v, ch = shown[shown.length - 1][4] - shown[0][1];
-    h += '<span class="small ' + (ch >= 0 ? "up" : "dn") + '">' + (ch >= 0 ? "▲ +" : "▼ ") + ch.toFixed(2) + '$</span><span class="mute small"> grafik davomida</span>'; }
+  if (v.length > 1) { h += '<span id="chg">' + change() + '</span>'; }
   h += '<div class="tfs">';
   [["1", "M1"], ["5", "M5"], ["15", "M15"]].forEach(function(t){ h += '<button class="chip' + (st.tf === t[0] ? ' on' : '') + '" data-tf="' + t[0] + '">' + t[1] + '</button>'; });
-  h += '</div>';
-  if (v.length > 1) { h += '<div id="ohlc" class="mute">' + ohlc(v[v.length - 1]) + '</div>'; }
-  h += chart;
+  h += '<span class="grow"></span><button class="chip" data-z="out" aria-label="Uzoqlashtirish">−</button><button class="chip" data-z="in" aria-label="Yaqinlashtirish">+</button><button class="chip' + (st.big ? ' on' : '') + '" data-z="big" aria-label="Kattalashtirish">⛶</button></div>';
+  if (v.length > 1) { h += '<div id="ohlc" class="mute">' + ohlc(st.shown.v[st.shown.v.length - 1]) + '</div>'; }
+  h += '<div id="chartbox">' + chart + '</div>';
   var g = d.chart;
   if (g) {
     var tps = [g.tp1, g.tp2, g.tp3].filter(function(x){ return x !== null; }).map(function(x){ return x.toFixed(2); });
@@ -3802,13 +3839,14 @@ function render(){
 }
 
 document.addEventListener("click", function(e){
-  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry],[data-stats],[data-reg],[data-ea],[data-broker],[data-on],[data-off],[data-edit],[data-son],[data-soff],[data-bot],[data-pane],[data-tf],[data-sig],[data-live]");
+  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry],[data-stats],[data-reg],[data-ea],[data-broker],[data-on],[data-off],[data-edit],[data-son],[data-soff],[data-bot],[data-pane],[data-tf],[data-sig],[data-live],[data-z]");
   if (!t) { return; }
   if (t.hasAttribute("data-tab")) { setTab(t.getAttribute("data-tab")); }
   else if (t.hasAttribute("data-bot")) { var to = parseInt(t.getAttribute("data-bot"), 10); st.pane = t.getAttribute("data-go") || (to && st.bot === 2 ? "connect" : "how"); st.bot = to; renderRobot(); window.scrollTo(0, 0); }
-  else if (t.hasAttribute("data-sig")) { st.sig = parseInt(t.getAttribute("data-sig"), 10); st.autotf = true; st.bot = 0; st.robot = null; loading(); loadRobot(); window.scrollTo(0, 0); }
-  else if (t.hasAttribute("data-live")) { st.sig = 0; st.autotf = true; loadRobot(); }
-  else if (t.hasAttribute("data-tf")) { st.tf = t.getAttribute("data-tf"); renderRobot(); }
+  else if (t.hasAttribute("data-sig")) { st.sig = parseInt(t.getAttribute("data-sig"), 10); st.off = 0; st.autotf = true; st.bot = 0; st.robot = null; loading(); loadRobot(); window.scrollTo(0, 0); }
+  else if (t.hasAttribute("data-live")) { st.sig = 0; st.off = 0; st.autotf = true; loadRobot(); }
+  else if (t.hasAttribute("data-z")) { var z = t.getAttribute("data-z"); if (z === "big") { st.big = !st.big; renderRobot(); } else { zoomBy(z === "in" ? 1.35 : 1 / 1.35); } }
+  else if (t.hasAttribute("data-tf")) { st.off = 0; st.tf = t.getAttribute("data-tf"); renderRobot(); }
   else if (t.hasAttribute("data-pane")) { st.pane = t.getAttribute("data-pane"); renderRobot(); }
   else if (t.hasAttribute("data-stats")) { st.stats = t.getAttribute("data-stats"); renderRobot(); }
   else if (t.hasAttribute("data-broker")) { st.broker = t.getAttribute("data-broker"); renderRobot(); }
@@ -4085,7 +4123,7 @@ def chart_signal(sig: dict) -> dict:
     }
 
 
-async def chart_candles(limit: int = 90, end: str | None = None) -> dict:
+async def chart_candles(limit: int = 300, end: str | None = None) -> dict:
     """1, 5 va 15 daqiqalik shamlar: [ochilish vaqti, o, h, l, c]."""
     async with aiosqlite.connect(DB_NAME) as db:
         cur = await db.execute(
