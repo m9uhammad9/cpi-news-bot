@@ -3333,17 +3333,55 @@ nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:rgba(13,14,17
 nav button{flex:1;background:none;border:0;color:var(--mute);font:inherit;font-size:11px;display:flex;flex-direction:column;align-items:center;gap:3px;padding:4px}
 nav button.on{color:var(--text)}
 nav .ico{font-size:22px}
+:root{--bg:#050506;--card:#101114;--line:#22242a;--gold:#f5c542}
+body{background:radial-gradient(120% 50% at 50% 0%,#17130a 0%,#050506 60%) fixed}
+.btn{background:linear-gradient(135deg,#ffe08a,#d99a1f);color:#140d00;box-shadow:0 8px 24px rgba(217,154,31,.22)}
+.btn.ghost{background:rgba(255,255,255,.03);box-shadow:none}
+.chip.on{background:#f5c542;border-color:#f5c542}
+nav{background:rgba(8,8,10,.92)}
+nav button.on{color:var(--gold)}
+nav svg{width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+#view.in>*{animation:rise .45s ease both}
+#view.in>*:nth-child(2){animation-delay:.05s}#view.in>*:nth-child(3){animation-delay:.1s}#view.in>*:nth-child(4){animation-delay:.15s}
+@keyframes rise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+@keyframes blink{50%{opacity:.25}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important}}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--green);margin-right:6px;box-shadow:0 0 10px var(--green);animation:blink 1.4s infinite}
+.dot.off{background:var(--mute);box-shadow:none;animation:none}
+.ticker b{font-size:34px;letter-spacing:-1px;font-variant-numeric:tabular-nums}
+.ticker svg{display:block;width:100%;height:70px;margin-top:6px}
+.deck{display:flex;gap:12px;overflow-x:auto;scroll-snap-type:x mandatory;padding:0 14px;scrollbar-width:none}
+.deck::-webkit-scrollbar{display:none}
+.poster{flex:0 0 86%;scroll-snap-align:center;position:relative;height:340px;border-radius:28px;overflow:hidden;border:1px solid var(--line);background:#08080a;cursor:pointer}
+.poster svg.bot{position:absolute;inset:0;width:100%;height:100%}
+.poster .cap{position:absolute;left:0;right:0;bottom:0;padding:40px 18px 18px;background:linear-gradient(transparent,rgba(0,0,0,.92) 55%);display:flex;justify-content:space-between;align-items:flex-end;gap:10px}
+.poster h2{margin:0;font-size:25px}
+.go{flex:none;width:48px;height:48px;border-radius:50%;background:#f4f4f5;color:#000;display:flex;align-items:center;justify-content:center;font-size:22px}
+.head{display:flex;justify-content:space-between;align-items:baseline;padding:22px 18px 0}
+.head b{font-size:19px}
+.line{display:flex;align-items:center;gap:12px;cursor:pointer;padding:12px}
+.ava{flex:none;width:62px;height:62px;border-radius:50%;overflow:hidden;background:#000;border:1px solid var(--line)}
+.ava svg{width:100%;height:100%}
+.line .mid{flex:1;min-width:0}
+.top{position:relative;height:330px;margin:0 14px;border-radius:28px;overflow:hidden;border:1px solid var(--line);background:#08080a}
+.top svg.bot{position:absolute;inset:0;width:100%;height:100%}
+.top .cap{position:absolute;left:18px;right:18px;bottom:16px;text-shadow:0 2px 12px #000}
+.top h2{margin:0;font-size:28px}
+.back{position:absolute;left:14px;top:14px;z-index:2;width:42px;height:42px;border-radius:50%;border:1px solid var(--line);background:rgba(0,0,0,.55);color:#fff;font-size:20px}
+.step{display:flex;gap:14px;position:relative;padding-top:16px}
+.step i{flex:none;width:30px;height:30px;border-radius:50%;border:1px solid var(--gold);color:var(--gold);font-style:normal;font-weight:700;display:flex;align-items:center;justify-content:center;background:var(--card);z-index:1}
+.step:not(:last-child):before{content:"";position:absolute;left:15px;top:46px;bottom:-16px;width:1px;background:linear-gradient(var(--gold),rgba(245,197,66,.1))}
 </style>
 </head>
 <body>
 <header><h1 id="title">XAU/USD Signal</h1><div class="mute" id="subtitle">Obuna va yangiliklar tarixi</div></header>
 <main id="view"></main>
 <nav>
-  <button data-tab="robot"><span class="ico">🤖</span>Robot</button>
-  <button data-tab="plans" class="on"><span class="ico">💎</span>Obuna</button>
-  <button data-tab="history"><span class="ico">📜</span>Tarix</button>
-  <button data-tab="referral"><span class="ico">👥</span>Referal</button>
-  <button data-tab="profile"><span class="ico">👤</span>Profil</button>
+  <button data-tab="robot" class="on"><svg viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="11" rx="4"/><path d="M12 8V4M9 13h.01M15 13h.01"/></svg><span>Robotlar</span></button>
+  <button data-tab="plans"><svg viewBox="0 0 24 24"><path d="M6 4h12l3 5-9 11L3 9z"/><path d="M3 9h18"/></svg><span>Obuna</span></button>
+  <button data-tab="history"><svg viewBox="0 0 24 24"><path d="M4 19V5M4 19h16M8 15l3-4 3 2 5-6"/></svg><span>Tarix</span></button>
+  <button data-tab="referral"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M17 7v6M14 10h6"/></svg><span>Referal</span></button>
+  <button data-tab="profile"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-7 8-7s8 3 8 7"/></svg><span>Profil</span></button>
 </nav>
 <script>
 (function(){
@@ -3353,7 +3391,7 @@ if (tg) { try { tg.ready(); tg.expand(); tg.setHeaderColor("#0a0a0c"); tg.setBac
 var INIT = tg ? (tg.initData || "") : "";
 var view = document.getElementById("view");
 var NEWS = [["all","Hammasi"],["CPI","CPI"],["NFP","NFP"],["FOMC","FOMC"],["PPI","PPI"],["CORE_CPI","Core CPI"],["GDP","GDP"]];
-var st = {tab:"plans", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, robot:null, stats:"today", acct:"", bot:0, edit:false, broker:"exness", form:{password:"", server:"", platform:"mt5", lot:"0.01"}, scalp:{login:"", password:"", server:"", lot:"0.01"}, err:null};
+var st = {tab:"robot", pane:"how", view:"", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, robot:null, stats:"today", acct:"", bot:0, edit:false, broker:"exness", form:{password:"", server:"", platform:"mt5", lot:"0.01"}, scalp:{login:"", password:"", server:"", lot:"0.01"}, err:null};
 
 function esc(s){ return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
 function toast(m){ if (tg && tg.showAlert) { tg.showAlert(m); } else { alert(m); } }
@@ -3370,9 +3408,9 @@ function setTab(t){
   st.tab = t; st.err = null;
   Array.prototype.forEach.call(document.querySelectorAll("nav button"), function(b){ b.classList.toggle("on", b.getAttribute("data-tab") === t); });
   if (t === "robot") {
-    st.bot = 0;
+    st.bot = 0; st.view = "";
     document.getElementById("title").textContent = "XAU/USD Robot";
-    document.getElementById("subtitle").textContent = "Botdagi strategiya bo‘yicha ishlaydi";
+    document.getElementById("subtitle").textContent = "Oltin uchun avtomatik savdo robotlari";
     loading(); loadRobot(); window.scrollTo(0, 0); return;
   }
   document.getElementById("title").textContent = t === "history" ? "XAU/USD Tarix" : (t === "referral" ? "Referal dasturi" : "XAU/USD Signal");
@@ -3427,7 +3465,7 @@ function cloudCard(c, m){
 
 function scalpCard(c){
   if (!c.available) { return ""; }
-  var h = '<div class="card"><b>⚡ Tez robot (skalping)</b>';
+  var h = '<div class="card"><b>⚡ VOLT · Tez robot</b>';
   if (c.status === "on") { return h + '<p>✅ Ulangan: hisob ' + esc(c.login) + ', lot ' + esc(c.lot) + '</p><p>Bugun: ' + esc(c.trades) + ' ta savdo, natija ' + esc(c.profit) + '</p><button class="btn ghost" data-soff="1">Tez robotni uzish</button></div>'; }
   if (c.status === "connecting" || c.status === "removing") { return h + '<p class="mute">⏳ ' + (c.status === "connecting" ? "Ulanmoqda, 1-3 daqiqa kuting…" : "Uzilmoqda…") + '</p><button class="btn ghost" data-soff="1">Bekor qilish</button></div>'; }
   var inp = ' style="width:100%;margin-top:8px;padding:14px;border-radius:14px;border:1px solid var(--line);background:#0c0d10;color:var(--text);font:inherit;font-size:16px"';
@@ -3467,32 +3505,68 @@ var HOW = {
   1: ["Bot oltin narxini kuzatadi: likvidlik yig‘ilishi, kuchli impuls yoki muhim yangilik.", "Shart yig‘ilsa signal chiqadi va ulangan hisobingizda savdo SL va TP bilan ochiladi.", "Narx foydaga yurib ortga qaytsa, SL kirish narxiga ko‘chiriladi.", "TP1 dan oldin shu tomonga yana kuchli harakat bo‘lsa, bir marta dolivka ochiladi.", "Savdo TP1, SL yoki 3 soat tugashi bilan yopiladi. Keyin robot keyingi signalni kutadi."],
   2: ["Tez robot alohida hisobingizdagi oltin narxini har bir necha soniyada tekshiradi.", "Narx qisqa vaqtda bir tomonga $0.15 yursa, o‘sha tomonga bitta savdo ochadi.", "Har savdoda TP va SL $0.80 masofada turadi.", "2 daqiqada yopilmagan savdoni robot o‘zi yopadi va yana kuzatadi.", "Kuniga 500 tagacha savdo. Mablag‘ 10% kamaysa, ertagacha to‘xtaydi. Dushanba–juma 12:00–01:00 (Toshkent), muhim yangilik paytida kirmaydi."]
 };
+var BOTS = {
+  1: {name:"AURUM", sub:"XAUUSD · Signal robot", line:"Kutadi, tasdiqlaydi, bitta aniq savdo ochadi.", c:"#f5c542", c2:"#7a4b00"},
+  2: {name:"VOLT", sub:"XAUUSD · Tez robot", line:"Qisqa va ko‘p savdolar. Xavfi juda yuqori.", c:"#45e0ff", c2:"#063f66"}
+};
 
-function howCard(n){
-  var h = '<div class="card"><b>Qanday ishlaydi</b>';
-  HOW[n].forEach(function(x, i){ h += '<div style="display:flex;gap:12px;margin-top:12px"><span class="tag" style="align-self:flex-start">' + (i + 1) + '</span><span>' + esc(x) + '</span></div>'; });
+function art(n, id){
+  var c = BOTS[n].c, c2 = BOTS[n].c2, m = "m" + id, g = "g" + id, r = "r" + id;
+  var head = n === 1
+    ? '<path d="M200 46c-58 0-92 40-90 98 1 34 10 58 24 80 16 25 40 46 66 46s50-21 66-46c14-22 23-46 24-80 2-58-32-98-90-98z" fill="url(#' + m + ')"/><path d="M200 46v70M133 92c20 22 40 26 67 24 27 2 47-2 67-24" stroke="' + c + '" stroke-opacity=".55" fill="none"/><path d="M126 146c24-8 50-6 74 8 24-14 50-16 74-8-3 22-18 34-40 33-16-1-25-9-34-18-9 9-18 17-34 18-22 1-37-11-40-33z" fill="#030304"/><path d="M140 155c16-4 30-1 44 9M260 155c-16-4-30-1-44 9" stroke="' + c + '" stroke-width="5" stroke-linecap="round" fill="none"/><path d="M178 232h44M186 243h28" stroke="' + c + '" stroke-opacity=".7" stroke-width="2"/>'
+    : '<path d="M200 40l78 42 14 78-30 74-42 38h-40l-42-38-30-74 14-78z" fill="url(#' + m + ')"/><path d="M200 40l-20 72 20 26 20-26zM122 82l58 30M278 82l-58 30M108 160l50 40M292 160l-50 40" stroke="' + c + '" stroke-opacity=".5" fill="none"/><path d="M122 148l78 16 78-16-10 28-68 12-68-12z" fill="#030304"/><path d="M134 160l66 13 66-13" stroke="' + c + '" stroke-width="7" stroke-linecap="round" fill="none"/><path d="M180 230l20 12 20-12" stroke="' + c + '" stroke-width="3" fill="none"/>';
+  return '<svg class="bot" viewBox="0 0 400 400" preserveAspectRatio="xMidYMin slice" aria-hidden="true"><defs>'
+    + '<linearGradient id="' + m + '" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6b6e78"/><stop offset=".35" stop-color="#23252b"/><stop offset=".75" stop-color="#0c0d10"/><stop offset="1" stop-color="' + c2 + '"/></linearGradient>'
+    + '<radialGradient id="' + g + '"><stop offset="0" stop-color="' + c + '" stop-opacity=".42"/><stop offset="1" stop-color="' + c + '" stop-opacity="0"/></radialGradient>'
+    + '<linearGradient id="' + r + '" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a3d45"/><stop offset="1" stop-color="#08090b"/></linearGradient></defs>'
+    + '<rect width="400" height="400" fill="#060608"/><circle cx="200" cy="140" r="200" fill="url(#' + g + ')"/>'
+    + '<circle cx="200" cy="150" r="138" fill="none" stroke="' + c + '" stroke-opacity=".22" stroke-dasharray="2 9"/>'
+    + '<path d="M162 232h76l10 70h-96z" fill="url(#' + r + ')"/><path d="M170 250h60M168 266h64M166 282h68" stroke="' + c + '" stroke-opacity=".35" stroke-width="3"/>'
+    + '<path d="M20 400c8-68 46-96 132-110l48 34 48-34c86 14 124 42 132 110z" fill="url(#' + m + ')"/><path d="M152 290l48 34 48-34M60 376c14-34 42-52 82-60M340 376c-14-34-42-52-82-60" stroke="' + c + '" stroke-opacity=".6" stroke-width="2" fill="none"/>'
+    + head + '<circle cx="200" cy="350" r="9" fill="' + c + '"/><circle cx="200" cy="350" r="18" fill="none" stroke="' + c + '" stroke-opacity=".4"/></svg>';
+}
+
+function ticker(d){
+  var v = d.spark || [], h = '<div class="card ticker"><div class="r1"><span class="mute small"><span class="dot' + (d.state === "closed" || d.state === "no_data" ? " off" : "") + '"></span>OLTIN · XAU/USD</span><span class="mute small">' + esc(d.price_time || "") + '</span></div><b>' + esc(d.price || "—") + '</b>';
+  if (v.length > 2) {
+    var lo = Math.min.apply(null, v), hi = Math.max.apply(null, v), k = (hi - lo) || 1;
+    var pts = v.map(function(x, i){ return (i * 300 / (v.length - 1)).toFixed(1) + "," + (64 - (x - lo) / k * 58).toFixed(1); }).join(" ");
+    var col = v[v.length - 1] >= v[0] ? "#34d27b" : "#f0605d";
+    h += '<svg viewBox="0 0 300 70" preserveAspectRatio="none"><defs><linearGradient id="sp" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="' + col + '" stop-opacity=".35"/><stop offset="1" stop-color="' + col + '" stop-opacity="0"/></linearGradient></defs><polygon points="0,70 ' + pts + ' 300,70" fill="url(#sp)"/><polyline points="' + pts + '" fill="none" stroke="' + col + '" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>';
+  }
   return h + '</div>';
 }
 
-function robotList(d){
-  var on = function(x){ return x.status === "on" ? '<span class="up small">✅ Ulangan</span>' : ""; };
-  var card = function(n, name, text, state){
-    return '<div class="card" data-bot="' + n + '" style="cursor:pointer"><div class="r1"><b>' + name + '</b>' + state + '</div><div class="mute small" style="margin-top:6px">' + text + '</div><button class="btn ghost">Batafsil va ulash →</button></div>';
-  };
-  return '<div class="card hero"><span class="tag">🤖 Robotlar</span><h2>Robotni tanlang</h2><div class="mute">Har biri alohida hisobga ulanadi.</div></div>'
-    + card(1, "🤖 1. Signal robot", "Bot signallari bo‘yicha savdo ochadi. Bir vaqtda bitta signal.", on(d.cloud))
-    + card(2, "⚡ 2. Tez robot", "Qisqa va ko‘p savdolar (skalping). Xavfi juda yuqori.", on(d.scalp))
-    + '<div class="card"><b>🎬 Hisobni robotga ulash videosi</b><video controls playsinline preload="metadata" poster="/video/ulash.jpg" src="/video/ulash.mp4" style="width:100%;margin-top:12px;border-radius:14px;background:#000"></video></div>';
+function statGrid(x){
+  return '<div class="grid"><div class="stat"><span class="mute small">Signallar</span><b>' + esc(x.total) + '</b></div>'
+    + '<div class="stat"><span class="mute small">TP</span><b class="up">' + esc(x.tp) + '</b></div>'
+    + '<div class="stat"><span class="mute small">SL</span><b class="dn">' + esc(x.sl) + '</b></div>'
+    + '<div class="stat"><span class="mute small">Sof natija</span><b>' + esc(x.pips) + ' pip</b></div></div>';
 }
 
-function renderRobot(){
-  var d = st.robot, h = "", s = d.signal;
-  if (!st.bot) { view.innerHTML = robotList(d); return; }
-  h += '<button class="btn ghost" data-bot="0" style="margin:0 0 12px">← Robotlar</button>' + howCard(st.bot);
-  if (st.bot === 2) {
-    h += scalpCard(d.scalp) || '<div class="card">Tez robotni ulash uchun avval 1-robot bo‘limida hisobingizni tasdiqlating.<button class="btn" data-bot="1">Hisobni tasdiqlatish</button></div>';
-    view.innerHTML = h; return;
-  }
+function howCard(n){
+  var h = '<div class="card"><b>Qanday ishlaydi</b>';
+  HOW[n].forEach(function(x, i){ h += '<div class="step"><i>' + (i + 1) + '</i><span>' + esc(x) + '</span></div>'; });
+  return h + '</div>';
+}
+
+function isOn(d, n){ return (n === 1 ? d.cloud : d.scalp).status === "on"; }
+
+function robotList(d){
+  var h = ticker(d) + '<div class="deck">';
+  [1, 2].forEach(function(n){ var b = BOTS[n];
+    h += '<div class="poster" data-bot="' + n + '">' + art(n, "p" + n) + '<div class="cap"><div><h2>' + b.name + '</h2><div class="mute small">' + b.sub + '</div></div><span class="go">→</span></div></div>'; });
+  h += '</div><div class="head"><b>Robotlar</b><span class="mute small">2 · XAUUSD</span></div>';
+  [1, 2].forEach(function(n){ var b = BOTS[n];
+    h += '<div class="card line" data-bot="' + n + '"><span class="ava">' + art(n, "a" + n) + '</span><div class="mid"><b>' + b.name + '</b><div class="mute small">' + b.line + '</div>'
+      + '<div class="small" style="color:' + b.c + '">' + (isOn(d, n) ? '✅ Hisobingizga ulangan' : 'Ulash mumkin') + '</div></div><span class="mute">›</span></div>'; });
+  h += '<div class="head"><b>AURUM, 30 kun</b><span class="mute small">haqiqiy natija</span></div>' + statGrid(d.stats.month);
+  return h + '<div class="card"><b>🎬 Hisobni robotga qanday ulash</b><video controls playsinline preload="metadata" poster="/video/ulash.jpg?v=2" src="/video/ulash.mp4?v=2" style="width:100%;margin-top:12px;border-radius:14px;background:#000"></video></div>'
+    + '<div class="card mute small">Savdo xavfli: pulingizni yo‘qotishingiz mumkin. O‘tgan natija kelajakdagi foydani kafolatlamaydi.</div>';
+}
+
+function signalCards(d){
+  var s = d.signal, h = "";
   var states = {
     open: ["Signal ochiq", "TP yoki SL bo‘lguncha yangi signal berilmaydi."],
     expected: [d.expected ? d.expected + " signal kutilyapti" : "Signal kutilyapti", "Narx muhim zonaga yaqinlashdi, tasdiq kutilmoqda."],
@@ -3501,8 +3575,7 @@ function renderRobot(){
     no_data: ["Narx kutilyapti", "Yangi narx kelishi bilan kuzatuv davom etadi."]
   };
   var cur = states[d.state];
-  h += '<div class="card hero"><span class="tag">🤖 Robot</span><h2>' + esc(cur[0]) + '</h2><div class="mute">' + esc(cur[1]) + '</div>'
-    + (d.price ? '<div class="price" style="margin-top:12px">' + esc(d.price) + ' <span class="mute small">' + esc(d.price_time) + '</span></div>' : '') + '</div>';
+  h += '<div class="card hero"><span class="tag">Hozir</span><h2>' + esc(cur[0]) + '</h2><div class="mute">' + esc(cur[1]) + '</div></div>';
   if (s) {
     var buy = s.side === "BUY";
     h += '<div class="card"><div class="r1"><span class="' + (buy ? "up" : "dn") + ' pn">' + esc(s.side) + ' ' + esc(s.entry) + '</span><span class="mute small">#' + esc(s.id) + ' · ' + esc(s.time) + '</span></div><ul>'
@@ -3511,20 +3584,38 @@ function renderRobot(){
     h += '</ul>' + (s.dolivka ? '<div class="mute small" style="margin-top:8px">➕ Dolivka signali berilgan.</div>' : '') + '</div>';
   }
   if (d.locked) { h += '<div class="card">🔒 Signal darajalari faqat obunachilar uchun.<button class="btn" data-tab="plans">Obuna bo‘lish</button></div>'; }
-  h += cloudCard(d.cloud, d.mt5);
-  h += mt5Card(d.mt5);
-  h += '<div class="seg">';
+  return h;
+}
+
+function resultCards(d){
+  var h = '<div class="seg">';
   [["today","Bugun"],["week","7 kun"],["month","30 kun"]].forEach(function(p){ h += '<button class="chip' + (st.stats === p[0] ? ' on' : '') + '" data-stats="' + p[0] + '">' + p[1] + '</button>'; });
-  var x = d.stats[st.stats];
-  h += '</div><div class="grid"><div class="stat"><span class="mute small">Signallar</span><b>' + esc(x.total) + '</b></div>'
-    + '<div class="stat"><span class="mute small">TP</span><b class="up">' + esc(x.tp) + '</b></div>'
-    + '<div class="stat"><span class="mute small">SL</span><b class="dn">' + esc(x.sl) + '</b></div>'
-    + '<div class="stat"><span class="mute small">Sof natija</span><b>' + esc(x.pips) + ' pip</b></div></div>';
-  h += '<div class="card"><b>Oxirgi natijalar</b>' + (d.history.length ? '' : '<p class="mute">Hozircha yopilgan signal yo‘q.</p>') + '</div>';
+  h += '</div>' + statGrid(d.stats[st.stats]) + '<div class="card"><b>Oxirgi natijalar</b>' + (d.history.length ? '' : '<p class="mute">Hozircha yopilgan signal yo‘q.</p>') + '</div>';
   d.history.forEach(function(r){
     h += '<div class="card item"><div class="r1"><span>#' + esc(r.id) + ' · <b>' + esc(r.side) + '</b></span><span>' + esc(r.status) + (r.pips === null ? '' : ' ' + esc(r.pips) + ' pip') + '</span></div><div class="mute small">' + esc(r.time) + '</div></div>';
   });
-  h += '<div class="card"><b>Strategiya qoidalari</b><ul><li>Likvidlik tuzog‘i, impuls va news signallari.</li><li>SL: ' + esc(d.rules.sl) + ' pip. TP: ' + esc(d.rules.tp) + ' pip.</li><li>Muhim USD yangiligidan 30 daqiqa oldin va keyin texnik signal yo‘q.</li><li>Kuniga 3 ta SL dan keyin texnik signal to‘xtaydi.</li><li>Bir vaqtda bitta signal.</li><li>TP1 dan oldin shu tomonga moment bo‘lsa, bir marta dolivka.</li></ul><div class="mute small" style="margin-top:8px">Bu moliyaviy maslahat emas.</div></div>';
+  return h + '<div class="card"><b>Strategiya qoidalari</b><ul><li>SL: ' + esc(d.rules.sl) + ' pip. TP: ' + esc(d.rules.tp) + ' pip.</li><li>Muhim USD yangiligidan 30 daqiqa oldin va keyin texnik signal yo‘q.</li><li>Kuniga 3 ta SL dan keyin texnik signal to‘xtaydi.</li><li>Bir vaqtda bitta signal.</li></ul><div class="mute small" style="margin-top:8px">Bu moliyaviy maslahat emas.</div></div>';
+}
+
+function renderRobot(){
+  var d = st.robot, n = st.bot, key = n + ":" + st.pane, h;
+  var deck = view.querySelector(".deck"), left = deck ? deck.scrollLeft : 0;
+  view.className = st.view === key ? "" : "in"; st.view = key;
+  if (!n) { view.innerHTML = robotList(d); deck = view.querySelector(".deck"); deck.scrollLeft = left; return; }
+  var b = BOTS[n];
+  h = '<div class="top"><button class="back" data-bot="0" aria-label="Orqaga">←</button>' + art(n, "t" + n) + '<div class="cap"><h2>' + b.name + '</h2><div class="mute small">' + b.sub + '</div></div></div><div class="seg">';
+  (n === 1 ? [["how","Ishlashi"],["connect","Ulash"],["results","Natijalar"]] : [["how","Ishlashi"],["connect","Ulash"]]).forEach(function(p){
+    h += '<button class="chip' + (st.pane === p[0] ? ' on' : '') + '" data-pane="' + p[0] + '">' + p[1] + '</button>'; });
+  h += '</div>';
+  if (st.pane === "how") {
+    h += (n === 1 ? signalCards(d) : '') + howCard(n) + '<div style="margin:0 14px"><button class="btn" data-pane="connect">' + b.name + ' ni ulash</button></div>';
+  } else if (st.pane === "results" && n === 1) {
+    h += resultCards(d);
+  } else if (n === 1) {
+    h += cloudCard(d.cloud, d.mt5) + mt5Card(d.mt5);
+  } else {
+    h += scalpCard(d.scalp) || '<div class="card">VOLT ni ulash uchun avval AURUM bo‘limida hisobingizni tasdiqlating.<button class="btn" data-bot="1">Hisobni tasdiqlatish</button></div>';
+  }
   view.innerHTML = h;
 }
 
@@ -3608,10 +3699,11 @@ function render(){
 }
 
 document.addEventListener("click", function(e){
-  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry],[data-stats],[data-reg],[data-ea],[data-broker],[data-on],[data-off],[data-edit],[data-son],[data-soff],[data-bot]");
+  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry],[data-stats],[data-reg],[data-ea],[data-broker],[data-on],[data-off],[data-edit],[data-son],[data-soff],[data-bot],[data-pane]");
   if (!t) { return; }
   if (t.hasAttribute("data-tab")) { setTab(t.getAttribute("data-tab")); }
-  else if (t.hasAttribute("data-bot")) { st.bot = parseInt(t.getAttribute("data-bot"), 10); renderRobot(); window.scrollTo(0, 0); }
+  else if (t.hasAttribute("data-bot")) { var to = parseInt(t.getAttribute("data-bot"), 10); st.pane = to && st.bot === 2 ? "connect" : "how"; st.bot = to; renderRobot(); window.scrollTo(0, 0); }
+  else if (t.hasAttribute("data-pane")) { st.pane = t.getAttribute("data-pane"); renderRobot(); }
   else if (t.hasAttribute("data-stats")) { st.stats = t.getAttribute("data-stats"); renderRobot(); }
   else if (t.hasAttribute("data-broker")) { st.broker = t.getAttribute("data-broker"); renderRobot(); }
   else if (t.hasAttribute("data-edit")) { st.edit = t.getAttribute("data-edit") === "1"; st.acct = ""; renderRobot(); }
@@ -3661,7 +3753,7 @@ if (!INIT) {
   view.innerHTML = '<div class="card"><b>Telegram ichida oching</b><p class="mute">Bu sahifa faqat Telegram bot ichida ishlaydi. Botda 💎 Obuna tugmasini bosing.</p></div>';
 } else {
   var want = new URLSearchParams(window.location.search).get("tab");
-  setTab(want === "robot" || want === "history" || want === "profile" || want === "referral" ? want : "plans");
+  setTab(want === "plans" || want === "history" || want === "profile" || want === "referral" ? want : "robot");
 }
 })();
 </script>
@@ -3937,6 +4029,7 @@ async def api_robot(request):
         "trades": scalp["day_trades"] if today else 0,
         "profit": round(scalp["equity"] - scalp["day_start"], 2) if today else 0,
     }
+    data["spark"] = [round(b["c"], 2) for b in BARS[-90:]]
     data["rules"] = {"sl": " / ".join(map(str, SL_STEPS)), "tp": " / ".join(map(str, TP_PIPS))}
     return _api_json({"ok": True, **data})
 
