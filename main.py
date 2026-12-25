@@ -3370,6 +3370,8 @@ nav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.6;st
 .dot.off{background:var(--mute);animation:none}
 .ticker b{font-size:40px;letter-spacing:-1px;font-variant-numeric:tabular-nums;display:block;margin-top:4px}
 .chart{display:block;margin-top:6px;font-size:10px}
+#chartwrap{position:relative;-webkit-user-select:none;user-select:none}
+#axis{position:absolute;top:0;bottom:0;right:0;touch-action:none;cursor:ns-resize;-webkit-touch-callout:none}
 #chartbox{touch-action:pan-y;user-select:none;-webkit-user-select:none}#chartbox *{touch-action:pan-y}
 .tfs{display:flex;gap:6px;margin-top:10px}.tfs .grow{flex:1}.tfs .chip{padding:4px 11px;font:inherit;font-size:12px}
 .chart .lv{paint-order:stroke;stroke:#04090a;stroke-width:3px}
@@ -3411,7 +3413,7 @@ if (tg) { try { tg.ready(); tg.expand(); tg.setHeaderColor("#04090a"); tg.setBac
 var INIT = tg ? (tg.initData || "") : "";
 var view = document.getElementById("view");
 var NEWS = [["all","Hammasi"],["CPI","CPI"],["NFP","NFP"],["FOMC","FOMC"],["PPI","PPI"],["CORE_CPI","Core CPI"],["GDP","GDP"]];
-var st = {tf: "1", zoom:6, off:0, big:false, sig:0, autotf:false, tab:"robot", pane:"how", view:"", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, robot:null, stats:"today", acct:"", bot:0, edit:false, broker:"exness", form:{password:"", server:"", platform:"mt5", lot:"0.01"}, scalp:{login:"", password:"", server:"", lot:"0.01"}, err:null};
+var st = {tf: "1", zoom:6, off:0, yz:1, big:false, sig:0, autotf:false, tab:"robot", pane:"how", view:"", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, robot:null, stats:"today", acct:"", bot:0, edit:false, broker:"exness", form:{password:"", server:"", platform:"mt5", lot:"0.01"}, scalp:{login:"", password:"", server:"", lot:"0.01"}, err:null};
 
 function esc(s){ return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
 function toast(m){ if (tg && tg.showAlert) { tg.showAlert(m); } else { alert(m); } }
@@ -3577,10 +3579,12 @@ function chartSvg(d){
   v.forEach(function(c){ lo = Math.min(lo, c[3]); hi = Math.max(hi, c[2]); });
   lv.forEach(function(x){ lo = Math.min(lo, x[1]); hi = Math.max(hi, x[1]); });
   var pad = (hi - lo) * .06 || 1; lo -= pad; hi += pad;
+  var mid = (lo + hi) / 2, half = (hi - lo) / 2 * st.yz; lo = mid - half; hi = mid + half;
   function y(p){ return (T + (hi - p) / (hi - lo) * ph).toFixed(1); }
   var h = '<svg class="chart" viewBox="0 0 ' + W + ' ' + H + '" width="100%">';
   for (var g = 0; g < 5; g++) { var p = lo + (hi - lo) * (g + .5) / 5;
     h += '<path d="M0 ' + y(p) + 'H' + pw + '" stroke="#16302a"/><text x="' + (pw + 5) + '" y="' + (+y(p) + 3) + '" fill="#6f8f85">' + p.toFixed(2) + '</text>'; }
+  h += '<clipPath id="plot"><rect x="0" y="' + T + '" width="' + pw + '" height="' + ph + '"/></clipPath><g clip-path="url(#plot)">';
   var at = -1;
   if (sg && sg.t >= v[0][0] && sg.t < v[v.length - 1][0] + st.tf * 60) { v.forEach(function(c, i){ if (c[0] <= sg.t) { at = i; } }); }
   if (sg && sg.t < v[v.length - 1][0] + st.tf * 60) {
@@ -3607,7 +3611,8 @@ function chartSvg(d){
       + '<text class="lv" x="' + lx.toFixed(1) + '" y="' + ly + '" text-anchor="middle" fill="' + ac + '" font-weight="700">' + sg.side + ' shu yerdan</text>';
   }
   var c = v[v.length - 1], col = c[4] >= c[1] ? "#00e08a" : "#ff5d5d";
-  h += '<path d="M0 ' + y(c[4]) + 'H' + pw + '" stroke="' + col + '" stroke-dasharray="2 3"/><rect x="' + pw + '" y="' + (+y(c[4]) - 8) + '" width="' + R + '" height="16" fill="' + col + '"/><text x="' + (pw + 5) + '" y="' + (+y(c[4]) + 3.5) + '" fill="#001a10" font-weight="700">' + c[4].toFixed(2) + '</text>';
+  var py = Math.max(T + 8, Math.min(T + ph - 8, +y(c[4])));
+  h += '</g><path d="M0 ' + py + 'H' + pw + '" stroke="' + col + '" stroke-dasharray="2 3"/><rect x="' + pw + '" y="' + (py - 8) + '" width="' + R + '" height="16" fill="' + col + '"/><text x="' + (pw + 5) + '" y="' + (py + 3.5) + '" fill="#001a10" font-weight="700">' + c[4].toFixed(2) + '</text>';
   h += '<path id="cross" d="" stroke="#6f8f85" stroke-dasharray="3 3"/></svg>';
   st.shown = {v: v, step: step, w: W, h: T + ph};
   return h;
@@ -3634,26 +3639,31 @@ function redraw(){
 }
 function zoomBy(k){ st.zoom = Math.max(2, Math.min(30, st.zoom * k)); redraw(); }
 var touches = {}, grab = null;
-function inChart(e){ return e.target.closest && e.target.closest("#chartbox"); }
+function inChart(e){ return e.target.closest && e.target.closest("#chartwrap"); }
+function onAxis(e){ return e.target.id === "axis"; }
 function spread(){ var p = Object.keys(touches).map(function(k){ return touches[k]; }); return p.length > 1 ? Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y) : 0; }
 document.addEventListener("pointerdown", function(e){
   if (!inChart(e)) { return; }
+  if (onAxis(e)) { e.preventDefault(); }
   touches[e.pointerId] = {x: e.clientX, y: e.clientY};
-  grab = {x: e.clientX, off: st.off, zoom: st.zoom, far: spread()};
+  grab = {x: e.clientX, y: e.clientY, axis: onAxis(e), off: st.off, zoom: st.zoom, yz: st.yz, far: spread()};
   crosshair(e);
 });
 document.addEventListener("pointermove", function(e){
   if (!touches[e.pointerId]) { if (e.pointerType === "mouse") { crosshair(e); } return; }
   touches[e.pointerId] = {x: e.clientX, y: e.clientY};
   var far = spread();
-  if (far && grab.far) { st.zoom = Math.max(2, Math.min(30, grab.zoom * far / grab.far)); redraw(); }
+  // narx o‘qi: tepaga surilsa shamlar cho‘ziladi, pastga surilsa kichrayadi
+  if (grab.axis) { st.yz = Math.max(.15, Math.min(8, grab.yz * Math.exp((e.clientY - grab.y) / 120))); redraw(); }
+  else if (far && grab.far) { st.zoom = Math.max(2, Math.min(30, grab.zoom * far / grab.far)); redraw(); }
   else if (!far && Math.abs(e.clientX - grab.x) > 6) { st.off = Math.max(0, grab.off + (e.clientX - grab.x) / st.shown.step); redraw(); }
 });
 function release(e){
   delete touches[e.pointerId];
   var k = Object.keys(touches)[0];
-  grab = k ? {x: touches[k].x, off: st.off, zoom: st.zoom, far: 0} : null;
+  grab = k ? {x: touches[k].x, y: touches[k].y, yz: st.yz, off: st.off, zoom: st.zoom, far: 0} : null;
 }
+document.addEventListener("dblclick", function(e){ if (onAxis(e)) { st.yz = 1; redraw(); } });
 document.addEventListener("pointerup", release);
 document.addEventListener("pointercancel", release);
 document.addEventListener("wheel", function(e){ if (inChart(e)) { e.preventDefault(); zoomBy(e.deltaY < 0 ? 1.15 : 1 / 1.15); } }, {passive: false});
@@ -3666,7 +3676,7 @@ function ticker(d){
   [["1", "M1"], ["5", "M5"], ["15", "M15"]].forEach(function(t){ h += '<button class="chip' + (st.tf === t[0] ? ' on' : '') + '" data-tf="' + t[0] + '">' + t[1] + '</button>'; });
   h += '<span class="grow"></span><button class="chip" data-z="out" aria-label="Uzoqlashtirish">−</button><button class="chip" data-z="in" aria-label="Yaqinlashtirish">+</button><button class="chip' + (st.big ? ' on' : '') + '" data-z="big" aria-label="Kattalashtirish">⛶</button></div>';
   if (v.length > 1) { h += '<div id="ohlc" class="mute">' + ohlc(st.shown.v[st.shown.v.length - 1]) + '</div>'; }
-  h += '<div id="chartbox">' + chart + '</div>';
+  h += '<div id="chartwrap"><div id="chartbox">' + chart + '</div>' + (v.length > 1 ? '<div id="axis" style="width:' + (54 / st.shown.w * 100).toFixed(1) + '%" aria-label="Narx shkalasi"></div>' : '') + '</div>';
   var g = d.chart;
   if (g) {
     var tps = [g.tp1, g.tp2, g.tp3].filter(function(x){ return x !== null; }).map(function(x){ return x.toFixed(2); });
@@ -3843,10 +3853,10 @@ document.addEventListener("click", function(e){
   if (!t) { return; }
   if (t.hasAttribute("data-tab")) { setTab(t.getAttribute("data-tab")); }
   else if (t.hasAttribute("data-bot")) { var to = parseInt(t.getAttribute("data-bot"), 10); st.pane = t.getAttribute("data-go") || (to && st.bot === 2 ? "connect" : "how"); st.bot = to; renderRobot(); window.scrollTo(0, 0); }
-  else if (t.hasAttribute("data-sig")) { st.sig = parseInt(t.getAttribute("data-sig"), 10); st.off = 0; st.autotf = true; st.bot = 0; st.robot = null; loading(); loadRobot(); window.scrollTo(0, 0); }
-  else if (t.hasAttribute("data-live")) { st.sig = 0; st.off = 0; st.autotf = true; loadRobot(); }
+  else if (t.hasAttribute("data-sig")) { st.sig = parseInt(t.getAttribute("data-sig"), 10); st.off = 0; st.yz = 1; st.autotf = true; st.bot = 0; st.robot = null; loading(); loadRobot(); window.scrollTo(0, 0); }
+  else if (t.hasAttribute("data-live")) { st.sig = 0; st.off = 0; st.yz = 1; st.autotf = true; loadRobot(); }
   else if (t.hasAttribute("data-z")) { var z = t.getAttribute("data-z"); if (z === "big") { st.big = !st.big; renderRobot(); } else { zoomBy(z === "in" ? 1.35 : 1 / 1.35); } }
-  else if (t.hasAttribute("data-tf")) { st.off = 0; st.tf = t.getAttribute("data-tf"); renderRobot(); }
+  else if (t.hasAttribute("data-tf")) { st.off = 0; st.yz = 1; st.tf = t.getAttribute("data-tf"); renderRobot(); }
   else if (t.hasAttribute("data-pane")) { st.pane = t.getAttribute("data-pane"); renderRobot(); }
   else if (t.hasAttribute("data-stats")) { st.stats = t.getAttribute("data-stats"); renderRobot(); }
   else if (t.hasAttribute("data-broker")) { st.broker = t.getAttribute("data-broker"); renderRobot(); }
