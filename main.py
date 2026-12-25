@@ -3368,7 +3368,14 @@ nav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.6;st
 @media (prefers-reduced-motion:reduce){*{animation:none!important}}
 .dot{display:inline-block;width:7px;height:7px;background:var(--green);margin-right:6px;animation:blink 1.2s infinite}
 .dot.off{background:var(--mute);animation:none}
-.ticker b{font-size:40px;letter-spacing:-1px;font-variant-numeric:tabular-nums;display:block;margin-top:4px}
+.ticker{background:#000;border-bottom:1px solid var(--line);padding-bottom:10px}
+.quote{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 12px 0}
+.quote div{display:flex;flex-direction:column;font-size:11px;color:#c8ccd2;line-height:1.5}
+.quote div b{color:#4da3ff;font-size:13px}
+.quote strong{background:#1668d6;color:#fff;border-radius:4px;padding:8px 12px;font-size:24px;font-variant-numeric:tabular-nums}
+.ticker .tfs,.ticker #ohlc,.ticker .lvls,.ticker .sigbox{margin-left:12px;margin-right:12px}
+.ticker>.btn{margin:10px 12px 0;width:calc(100% - 24px)}
+body.term header{display:none}
 .chart{display:block;margin-top:6px;font-size:10px}
 #chartwrap{position:relative;-webkit-user-select:none;user-select:none}
 #axis{position:absolute;top:0;bottom:0;right:0;touch-action:none;cursor:ns-resize;-webkit-touch-callout:none}
@@ -3378,9 +3385,9 @@ nav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.6;st
 .lvls{margin-top:10px;font-size:12px;line-height:1.5}
 .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
 .grid3>div{border:1px solid var(--line);border-radius:4px;padding:5px 7px}.grid3 span{display:block;font-size:10px}
-.ticker .grid3 b{font-size:14px;letter-spacing:0;margin:0}
+.ticker .grid3 b{display:block;font-size:14px}
 .sigbox{border-top:1px solid var(--line);margin-top:10px;padding-top:10px;line-height:1.7}
-.ticker .sigbox b{display:inline;font-size:18px;letter-spacing:0}
+.ticker .sigbox b{display:inline;font-size:18px}
 #ohlc{font-size:11px;margin-top:8px;white-space:pre}
 table{width:100%;border-collapse:collapse}
 .bots td{padding:13px 0;border-top:1px solid var(--line)}
@@ -3417,7 +3424,7 @@ if (tg) { try { tg.ready(); tg.expand(); if (tg.disableVerticalSwipes) { tg.disa
 var INIT = tg ? (tg.initData || "") : "";
 var view = document.getElementById("view");
 var NEWS = [["all","Hammasi"],["CPI","CPI"],["NFP","NFP"],["FOMC","FOMC"],["PPI","PPI"],["CORE_CPI","Core CPI"],["GDP","GDP"]];
-var st = {tf: "1", zoom:6, off:0, yz:1, yo:0, big:false, sig:0, autotf:false, tab:"robot", pane:"how", view:"", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, robot:null, stats:"today", acct:"", bot:0, edit:false, broker:"exness", form:{password:"", server:"", platform:"mt5", lot:"0.01"}, scalp:{login:"", password:"", server:"", lot:"0.01"}, err:null};
+var st = {tf: "1", zoom:4, off:0, yz:1, yo:0, big:false, sig:0, autotf:false, tab:"robot", pane:"how", view:"", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, robot:null, stats:"today", acct:"", bot:0, edit:false, broker:"exness", form:{password:"", server:"", platform:"mt5", lot:"0.01"}, scalp:{login:"", password:"", server:"", lot:"0.01"}, err:null};
 
 function esc(s){ return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
 function toast(m){ if (tg && tg.showAlert) { tg.showAlert(m); } else { alert(m); } }
@@ -3431,7 +3438,7 @@ function api(path, body){
 }
 
 function setTab(t){
-  st.tab = t; st.err = null;
+  st.tab = t; st.err = null; document.body.classList.remove("term");
   Array.prototype.forEach.call(document.querySelectorAll("nav button"), function(b){ b.classList.toggle("on", b.getAttribute("data-tab") === t); });
   if (t === "robot") {
     st.bot = 0; st.view = "";
@@ -3574,7 +3581,7 @@ function hhmm(t){ var x = new Date(t * 1000); return ("0" + x.getHours()).slice(
 function chartSvg(d){
   var all = (d.candles || {})[st.tf] || [];
   if (all.length < 2) { return '<p class="mute small">' + (st.sig ? "Bu signal vaqtidagi narxlar saqlanmagan." : "Grafik uchun narxlar yig‘ilyapti.") + '</p>'; }
-  var W = Math.max((view.clientWidth || 390) - 52, 240), H = st.big ? 460 : 250, R = 54, T = 6, B = 18, pw = W - R, ph = H - T - B;
+  var W = Math.max((view.clientWidth || 390), 260), H = Math.round(Math.max(320, (window.innerHeight || 700) * (st.big ? .78 : .56))), R = 58, T = 6, B = 18, pw = W - R, ph = H - T - B;
   var n = Math.max(10, Math.floor(pw / st.zoom));
   st.off = Math.max(-Math.floor(n * .7), Math.min(st.off, all.length - Math.min(10, all.length)));
   var off = Math.round(st.off), empty = Math.max(0, -off), end = all.length - Math.max(0, off), v = all.slice(Math.max(0, end - (n - empty)), end), step = pw / Math.max(v.length + empty, Math.min(n, 30)), lv = [], sg = d.chart;
@@ -3586,8 +3593,13 @@ function chartSvg(d){
   var mid = (lo + hi) / 2, half = (hi - lo) / 2 * st.yz; mid += st.yo * half * 2; lo = mid - half; hi = mid + half;
   function y(p){ return (T + (hi - p) / (hi - lo) * ph).toFixed(1); }
   var h = '<svg class="chart" viewBox="0 0 ' + W + ' ' + H + '" width="100%">';
-  for (var g = 0; g < 5; g++) { var p = lo + (hi - lo) * (g + .5) / 5;
-    h += '<path d="M0 ' + y(p) + 'H' + pw + '" stroke="#16302a"/><text x="' + (pw + 5) + '" y="' + (+y(p) + 3) + '" fill="#6f8f85">' + p.toFixed(2) + '</text>'; }
+  var rows = Math.max(5, Math.round(ph / 30));
+  var busy = lv.map(function(x){ return x[1]; }).concat(v[v.length - 1][4]).map(function(p){ return Math.max(T + 8, Math.min(T + ph - 8, +y(p))); });
+  for (var g = 0; g < rows; g++) { var p = lo + (hi - lo) * (g + .5) / rows;
+    h += '<path d="M0 ' + y(p) + 'H' + pw + '" stroke="#2b3038" stroke-dasharray="3 3"/>';
+    if (busy.some(function(u){ return Math.abs(u - y(p)) < 14; })) { continue; }
+    h += '<path d="M' + pw + ' ' + y(p) + 'h4" stroke="#8a9099"/><text x="' + (pw + 7) + '" y="' + (+y(p) + 3.5) + '" fill="#c8ccd2">' + p.toFixed(3) + '</text>'; }
+  h += '<path d="M' + pw + ' 0V' + (T + ph) + 'M0 ' + (T + ph) + 'H' + W + '" stroke="#5a606a"/>';
   h += '<clipPath id="plot"><rect x="0" y="' + T + '" width="' + pw + '" height="' + ph + '"/></clipPath><g clip-path="url(#plot)">';
   var at = -1;
   if (sg && sg.t >= v[0][0] && sg.t < v[v.length - 1][0] + st.tf * 60) { v.forEach(function(c, i){ if (c[0] <= sg.t) { at = i; } }); }
@@ -3599,9 +3611,9 @@ function chartSvg(d){
   }
   var times = "", last = -99, gap = [5, 10, 15, 30, 60, 120, 240, 480].filter(function(m){ return m >= st.tf && m / st.tf * step >= 48; })[0] || 960;
   v.forEach(function(c, i){
-    var x = (i + .5) * step, col = c[4] >= c[1] ? "#00e08a" : "#ff5d5d", top = +y(Math.max(c[1], c[4])), bh = Math.max(+y(Math.min(c[1], c[4])) - top, 1);
+    var x = (i + .5) * step, col = c[4] >= c[1] ? "#26a69a" : "#ef5350", top = +y(Math.max(c[1], c[4])), bh = Math.max(+y(Math.min(c[1], c[4])) - top, 1);
     if (Math.round(c[0] / 60 - new Date(c[0] * 1000).getTimezoneOffset()) % gap === 0 && x - last > 46 && x > 16 && x < pw - 16) { last = x;
-      h += '<path d="M' + x.toFixed(1) + ' ' + T + 'V' + (T + ph) + '" stroke="#16302a"/>'; times += '<text x="' + x.toFixed(1) + '" y="' + (H - 4) + '" text-anchor="middle" fill="#6f8f85">' + hhmm(c[0]) + '</text>'; }
+      h += '<path d="M' + x.toFixed(1) + ' ' + T + 'V' + (T + ph) + '" stroke="#2b3038" stroke-dasharray="3 3"/>'; times += '<text x="' + x.toFixed(1) + '" y="' + (H - 4) + '" text-anchor="middle" fill="#c8ccd2">' + hhmm(c[0]) + '</text>'; }
     h += '<path d="M' + x.toFixed(1) + ' ' + y(c[2]) + 'V' + y(c[3]) + '" stroke="' + col + '"/><rect x="' + (x - step * .35).toFixed(1) + '" y="' + top + '" width="' + (step * .7).toFixed(1) + '" height="' + bh.toFixed(1) + '" fill="' + col + '"/>';
   });
   var used = [];
@@ -3614,7 +3626,7 @@ function chartSvg(d){
     h += '<path d="M' + ax.toFixed(1) + ' ' + ay + 'l-8 ' + (dir * 13) + 'h5v' + (dir * 11) + 'h6v' + (-dir * 11) + 'h5z" fill="' + ac + '" stroke="#04090a"/><circle cx="' + ax.toFixed(1) + '" cy="' + ay + '" r="3" fill="#fff"/>'
       + '<text class="lv" x="' + lx.toFixed(1) + '" y="' + ly + '" text-anchor="middle" fill="' + ac + '" font-weight="700">' + sg.side + ' shu yerdan</text>';
   }
-  var c = v[v.length - 1], col = c[4] >= c[1] ? "#00e08a" : "#ff5d5d";
+  var c = v[v.length - 1], col = c[4] >= c[1] ? "#26a69a" : "#ef5350";
   var py = Math.max(T + 8, Math.min(T + ph - 8, +y(c[4])));
   h += '</g>' + times;
   var tags = [py];
@@ -3622,7 +3634,7 @@ function chartSvg(d){
     var ty = Math.max(T + 8, Math.min(T + ph - 8, +y(x[1]))); if (tags.some(function(u){ return Math.abs(u - ty) < 16; })) { return; } tags.push(ty);
     h += '<rect x="' + pw + '" y="' + (ty - 8) + '" width="' + R + '" height="16" fill="#04090a" stroke="' + x[2] + '"/><text x="' + (pw + 5) + '" y="' + (ty + 3.5) + '" fill="' + x[2] + '">' + x[1].toFixed(2) + '</text>';
   });
-  h += '<path d="M0 ' + py + 'H' + pw + '" stroke="' + col + '" stroke-dasharray="2 3"/><rect x="' + pw + '" y="' + (py - 8) + '" width="' + R + '" height="16" fill="' + col + '"/><text x="' + (pw + 5) + '" y="' + (py + 3.5) + '" fill="#001a10" font-weight="700">' + c[4].toFixed(2) + '</text>';
+  h += '<path d="M0 ' + py + 'H' + pw + '" stroke="' + col + '" stroke-dasharray="2 3"/><rect x="' + pw + '" y="' + (py - 8) + '" width="' + R + '" height="16" fill="' + col + '"/><text x="' + (pw + 5) + '" y="' + (py + 3.5) + '" fill="#fff" font-weight="700">' + c[4].toFixed(3) + '</text>';
   h += '<path id="cross" d="" stroke="#6f8f85" stroke-dasharray="3 3"/></svg>';
   st.shown = {v: v, step: step, w: W, h: T + ph, ph: ph};
   return h;
@@ -3636,15 +3648,10 @@ function crosshair(e){
   document.getElementById("ohlc").textContent = ohlc(s.v[i]);
 }
 
-function change(){
-  var v = st.shown.v, ch = v[v.length - 1][4] - v[0][1];
-  return '<span class="small ' + (ch >= 0 ? "up" : "dn") + '">' + (ch >= 0 ? "▲ +" : "▼ ") + ch.toFixed(2) + '$</span><span class="mute small"> ko‘rinayotgan qismda</span>';
-}
 function redraw(){
   var box = document.getElementById("chartbox"); if (!box || !st.robot) { return; }
   box.innerHTML = chartSvg(st.robot);
   var v = st.shown.v;
-  document.getElementById("chg").innerHTML = change();
   document.getElementById("ohlc").textContent = ohlc(v[v.length - 1]);
 }
 function zoomBy(k){ st.zoom = Math.max(2, Math.min(30, st.zoom * k)); redraw(); }
@@ -3693,14 +3700,15 @@ function levels(d){
 }
 
 function ticker(d){
-  var v = (d.candles || {})[st.tf] || [], h = '<div class="card ticker"><div class="r1"><span class="mute small"><span class="dot' + (d.state === "closed" || d.state === "no_data" ? " off" : "") + '"></span>OLTIN · XAU/USD</span><span class="mute small">' + esc(d.price_time || "") + '</span></div><b>' + esc(d.price || "—") + '</b>';
+  var v = (d.candles || {})[st.tf] || [], all = v, stale = all.length && Date.now() / 1000 - all[all.length - 1][0] > st.tf * 60 + 300,
+    h = '<div class="ticker"><div class="quote"><div><b>XAUUSD · M' + st.tf + '</b><span>Gold vs US Dollar</span><span><span class="dot' + (stale ? " off" : "") + '"></span>' + (stale ? "Narx yangilanmayapti" : "Jonli, daqiqalik") + ' · ' + esc(d.price_time || "") + '</span></div><strong>' + esc(d.price || "—") + '</strong></div>';
   var chart = chartSvg(d);
-  if (v.length > 1) { h += '<span id="chg">' + change() + '</span>'; }
   h += '<div class="tfs">';
   [["1", "M1"], ["5", "M5"], ["15", "M15"]].forEach(function(t){ h += '<button class="chip' + (st.tf === t[0] ? ' on' : '') + '" data-tf="' + t[0] + '">' + t[1] + '</button>'; });
   h += '<span class="grow"></span><button class="chip" data-z="out" aria-label="Uzoqlashtirish">−</button><button class="chip" data-z="in" aria-label="Yaqinlashtirish">+</button><button class="chip' + (st.big ? ' on' : '') + '" data-z="big" aria-label="Kattalashtirish">⛶</button></div>';
   if (v.length > 1) { h += '<div id="ohlc" class="mute">' + ohlc(st.shown.v[st.shown.v.length - 1]) + '</div>'; }
-  h += levels(d) + '<div id="chartwrap"><div id="chartbox">' + chart + '</div>' + (v.length > 1 ? '<div id="axis" style="width:' + (54 / st.shown.w * 100).toFixed(1) + '%" aria-label="Narx shkalasi"></div>' : '') + '</div>';
+  h += '<div id="chartwrap"><div id="chartbox">' + chart + '</div>' + (v.length > 1 ? '<div id="axis" style="width:' + (58 / st.shown.w * 100).toFixed(1) + '%" aria-label="Narx shkalasi"></div>' : '') + '</div>';
+  h += levels(d);
   var g = d.chart;
   if (g) {
     h += '<div class="sigbox"><div class="r1"><b class="' + (g.side === "BUY" ? "up" : "dn") + '">' + esc(g.side) + ' ' + g.entry.toFixed(2) + '</b><span class="small">' + esc(g.status) + '</span></div>'
@@ -3773,6 +3781,7 @@ function resultCards(d){
 function renderRobot(){
   var d = st.robot, n = st.bot, key = n + ":" + st.pane, h;
   view.className = st.view === key ? "" : "in"; st.view = key;
+  document.body.classList.toggle("term", !n);
   if (!n) { view.innerHTML = robotList(d); return; }
   var b = BOTS[n];
   h = '<button class="back" data-bot="0">← ORQAGA</button><div class="big">' + art(n, "t" + n) + '</div><div class="card"><div class="r1"><b>' + b.name + '</b><span class="small ' + (isOn(d, n) ? "up" : "mute") + '">' + (isOn(d, n) ? "● ULANGAN" : "○ ULANMAGAN") + '</span></div><div class="mute small">' + b.sub + '</div></div><div class="seg">';
