@@ -3333,44 +3333,42 @@ nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:rgba(13,14,17
 nav button{flex:1;background:none;border:0;color:var(--mute);font:inherit;font-size:11px;display:flex;flex-direction:column;align-items:center;gap:3px;padding:4px}
 nav button.on{color:var(--text)}
 nav .ico{font-size:22px}
-:root{--bg:#050506;--card:#101114;--line:#22242a;--gold:#f5c542}
-body{background:radial-gradient(120% 50% at 50% 0%,#17130a 0%,#050506 60%) fixed}
-.btn{background:linear-gradient(135deg,#ffe08a,#d99a1f);color:#140d00;box-shadow:0 8px 24px rgba(217,154,31,.22)}
-.btn.ghost{background:rgba(255,255,255,.03);box-shadow:none}
-.chip.on{background:#f5c542;border-color:#f5c542}
-nav{background:rgba(8,8,10,.92)}
-nav button.on{color:var(--gold)}
-nav svg{width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-#view.in>*{animation:rise .45s ease both}
+/* treyder terminali */
+:root{--bg:#04090a;--card:#071011;--line:#16302a;--text:#e6f4ee;--mute:#6f8f85;--green:#00e08a;--red:#ff5d5d;--gold:#00e08a}
+html,body{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;font-size:14px}
+header{padding:16px 14px 10px;border-bottom:1px solid var(--line)}
+h1{font-size:20px;letter-spacing:0}h1:before{content:"> ";color:var(--green)}
+h2{font-size:18px}
+.card,.stat,pre{border-radius:6px;background:var(--card)}
+.card{margin:10px 12px;padding:14px}
+.hero{background:var(--card)}.hero:after{display:none}
+.tag,.chip,.btn{border-radius:4px}
+.tag{background:var(--green);color:#001a10}
+.pn{font-size:18px}
+.btn{background:var(--green);color:#001a10;text-transform:uppercase;font-size:14px;letter-spacing:.5px}
+.btn.ghost{background:transparent;border:1px solid #1f4a3d;color:var(--text)}
+input,select{border-radius:4px!important;font-family:inherit!important;background:#020606!important}
+.chip{background:transparent}.chip.on{background:var(--green);border-color:var(--green);color:#001a10}
+ul{color:#bcd5cc}
+nav{background:rgba(4,9,10,.95)}nav button.on{color:var(--green)}
+nav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+#view.in>*{animation:rise .35s ease both}
 #view.in>*:nth-child(2){animation-delay:.05s}#view.in>*:nth-child(3){animation-delay:.1s}#view.in>*:nth-child(4){animation-delay:.15s}
-@keyframes rise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
-@keyframes blink{50%{opacity:.25}}
+@keyframes rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+@keyframes blink{50%{opacity:.2}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important}}
-.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--green);margin-right:6px;box-shadow:0 0 10px var(--green);animation:blink 1.4s infinite}
-.dot.off{background:var(--mute);box-shadow:none;animation:none}
-.ticker b{font-size:34px;letter-spacing:-1px;font-variant-numeric:tabular-nums}
-.ticker svg{display:block;width:100%;height:70px;margin-top:6px}
-.deck{display:flex;gap:12px;overflow-x:auto;scroll-snap-type:x mandatory;padding:0 14px;scrollbar-width:none}
-.deck::-webkit-scrollbar{display:none}
-.poster{flex:0 0 86%;scroll-snap-align:center;position:relative;height:340px;border-radius:28px;overflow:hidden;border:1px solid var(--line);background:#08080a;cursor:pointer}
-.poster svg.bot{position:absolute;inset:0;width:100%;height:100%}
-.poster .cap{position:absolute;left:0;right:0;bottom:0;padding:40px 18px 18px;background:linear-gradient(transparent,rgba(0,0,0,.92) 55%);display:flex;justify-content:space-between;align-items:flex-end;gap:10px}
-.poster h2{margin:0;font-size:25px}
-.go{flex:none;width:48px;height:48px;border-radius:50%;background:#f4f4f5;color:#000;display:flex;align-items:center;justify-content:center;font-size:22px}
-.head{display:flex;justify-content:space-between;align-items:baseline;padding:22px 18px 0}
-.head b{font-size:19px}
-.line{display:flex;align-items:center;gap:12px;cursor:pointer;padding:12px}
-.ava{flex:none;width:62px;height:62px;border-radius:50%;overflow:hidden;background:#000;border:1px solid var(--line)}
-.ava svg{width:100%;height:100%}
-.line .mid{flex:1;min-width:0}
-.top{position:relative;height:330px;margin:0 14px;border-radius:28px;overflow:hidden;border:1px solid var(--line);background:#08080a}
-.top svg.bot{position:absolute;inset:0;width:100%;height:100%}
-.top .cap{position:absolute;left:18px;right:18px;bottom:16px;text-shadow:0 2px 12px #000}
-.top h2{margin:0;font-size:28px}
-.back{position:absolute;left:14px;top:14px;z-index:2;width:42px;height:42px;border-radius:50%;border:1px solid var(--line);background:rgba(0,0,0,.55);color:#fff;font-size:20px}
-.step{display:flex;gap:14px;position:relative;padding-top:16px}
-.step i{flex:none;width:30px;height:30px;border-radius:50%;border:1px solid var(--gold);color:var(--gold);font-style:normal;font-weight:700;display:flex;align-items:center;justify-content:center;background:var(--card);z-index:1}
-.step:not(:last-child):before{content:"";position:absolute;left:15px;top:46px;bottom:-16px;width:1px;background:linear-gradient(var(--gold),rgba(245,197,66,.1))}
+.dot{display:inline-block;width:7px;height:7px;background:var(--green);margin-right:6px;animation:blink 1.2s infinite}
+.dot.off{background:var(--mute);animation:none}
+.ticker b{font-size:40px;letter-spacing:-1px;font-variant-numeric:tabular-nums;display:block;margin-top:4px}
+.ticker svg{display:block;width:100%;height:130px;margin-top:8px;background:repeating-linear-gradient(0deg,transparent 0 31px,var(--line) 31px 32px),repeating-linear-gradient(90deg,transparent 0 49px,var(--line) 49px 50px)}
+table{width:100%;border-collapse:collapse}
+.bots td{padding:13px 0;border-top:1px solid var(--line)}
+.bots td:last-child{text-align:right}
+.bots tr{cursor:pointer}
+.two{display:flex;gap:8px;margin:10px 12px}.two .btn{margin:0}
+.back{margin:10px 12px 0;padding:8px 14px;background:transparent;border:1px solid var(--line);border-radius:4px;color:var(--text);font:inherit}
+.step{display:flex;gap:10px;border-top:1px solid var(--line);margin-top:10px;padding-top:10px}
+.step i{flex:none;font-style:normal;color:var(--green);font-weight:700}
 </style>
 </head>
 <body>
@@ -3387,7 +3385,7 @@ nav svg{width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:1.8;st
 (function(){
 "use strict";
 var tg = window.Telegram && window.Telegram.WebApp;
-if (tg) { try { tg.ready(); tg.expand(); tg.setHeaderColor("#0a0a0c"); tg.setBackgroundColor("#0a0a0c"); } catch(e) {} }
+if (tg) { try { tg.ready(); tg.expand(); tg.setHeaderColor("#04090a"); tg.setBackgroundColor("#04090a"); } catch(e) {} }
 var INIT = tg ? (tg.initData || "") : "";
 var view = document.getElementById("view");
 var NEWS = [["all","Hammasi"],["CPI","CPI"],["NFP","NFP"],["FOMC","FOMC"],["PPI","PPI"],["CORE_CPI","Core CPI"],["GDP","GDP"]];
@@ -3506,31 +3504,16 @@ var HOW = {
   2: ["Tez robot alohida hisobingizdagi oltin narxini har bir necha soniyada tekshiradi.", "Narx qisqa vaqtda bir tomonga $0.15 yursa, o‘sha tomonga bitta savdo ochadi.", "Har savdoda TP va SL $0.80 masofada turadi.", "2 daqiqada yopilmagan savdoni robot o‘zi yopadi va yana kuzatadi.", "Kuniga 500 tagacha savdo. Mablag‘ 10% kamaysa, ertagacha to‘xtaydi. Dushanba–juma 12:00–01:00 (Toshkent), muhim yangilik paytida kirmaydi."]
 };
 var BOTS = {
-  1: {name:"AURUM", sub:"XAUUSD · Signal robot", line:"Kutadi, tasdiqlaydi, bitta aniq savdo ochadi.", c:"#f5c542", c2:"#7a4b00"},
-  2: {name:"VOLT", sub:"XAUUSD · Tez robot", line:"Qisqa va ko‘p savdolar. Xavfi juda yuqori.", c:"#45e0ff", c2:"#063f66"}
+  1: {name:"AURUM", sub:"XAUUSD · Signal robot", line:"Bitta aniq savdo"},
+  2: {name:"VOLT", sub:"XAUUSD · Tez robot", line:"Ko‘p savdo, xavf yuqori"}
 };
-
-function art(n, id){
-  var c = BOTS[n].c, c2 = BOTS[n].c2, m = "m" + id, g = "g" + id, r = "r" + id;
-  var head = n === 1
-    ? '<path d="M200 46c-58 0-92 40-90 98 1 34 10 58 24 80 16 25 40 46 66 46s50-21 66-46c14-22 23-46 24-80 2-58-32-98-90-98z" fill="url(#' + m + ')"/><path d="M200 46v70M133 92c20 22 40 26 67 24 27 2 47-2 67-24" stroke="' + c + '" stroke-opacity=".55" fill="none"/><path d="M126 146c24-8 50-6 74 8 24-14 50-16 74-8-3 22-18 34-40 33-16-1-25-9-34-18-9 9-18 17-34 18-22 1-37-11-40-33z" fill="#030304"/><path d="M140 155c16-4 30-1 44 9M260 155c-16-4-30-1-44 9" stroke="' + c + '" stroke-width="5" stroke-linecap="round" fill="none"/><path d="M178 232h44M186 243h28" stroke="' + c + '" stroke-opacity=".7" stroke-width="2"/>'
-    : '<path d="M200 40l78 42 14 78-30 74-42 38h-40l-42-38-30-74 14-78z" fill="url(#' + m + ')"/><path d="M200 40l-20 72 20 26 20-26zM122 82l58 30M278 82l-58 30M108 160l50 40M292 160l-50 40" stroke="' + c + '" stroke-opacity=".5" fill="none"/><path d="M122 148l78 16 78-16-10 28-68 12-68-12z" fill="#030304"/><path d="M134 160l66 13 66-13" stroke="' + c + '" stroke-width="7" stroke-linecap="round" fill="none"/><path d="M180 230l20 12 20-12" stroke="' + c + '" stroke-width="3" fill="none"/>';
-  return '<svg class="bot" viewBox="0 0 400 400" preserveAspectRatio="xMidYMin slice" aria-hidden="true"><defs>'
-    + '<linearGradient id="' + m + '" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6b6e78"/><stop offset=".35" stop-color="#23252b"/><stop offset=".75" stop-color="#0c0d10"/><stop offset="1" stop-color="' + c2 + '"/></linearGradient>'
-    + '<radialGradient id="' + g + '"><stop offset="0" stop-color="' + c + '" stop-opacity=".42"/><stop offset="1" stop-color="' + c + '" stop-opacity="0"/></radialGradient>'
-    + '<linearGradient id="' + r + '" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a3d45"/><stop offset="1" stop-color="#08090b"/></linearGradient></defs>'
-    + '<rect width="400" height="400" fill="#060608"/><circle cx="200" cy="140" r="200" fill="url(#' + g + ')"/>'
-    + '<circle cx="200" cy="150" r="138" fill="none" stroke="' + c + '" stroke-opacity=".22" stroke-dasharray="2 9"/>'
-    + '<path d="M162 232h76l10 70h-96z" fill="url(#' + r + ')"/><path d="M170 250h60M168 266h64M166 282h68" stroke="' + c + '" stroke-opacity=".35" stroke-width="3"/>'
-    + '<path d="M20 400c8-68 46-96 132-110l48 34 48-34c86 14 124 42 132 110z" fill="url(#' + m + ')"/><path d="M152 290l48 34 48-34M60 376c14-34 42-52 82-60M340 376c-14-34-42-52-82-60" stroke="' + c + '" stroke-opacity=".6" stroke-width="2" fill="none"/>'
-    + head + '<circle cx="200" cy="350" r="9" fill="' + c + '"/><circle cx="200" cy="350" r="18" fill="none" stroke="' + c + '" stroke-opacity=".4"/></svg>';
-}
 
 function ticker(d){
   var v = d.spark || [], h = '<div class="card ticker"><div class="r1"><span class="mute small"><span class="dot' + (d.state === "closed" || d.state === "no_data" ? " off" : "") + '"></span>OLTIN · XAU/USD</span><span class="mute small">' + esc(d.price_time || "") + '</span></div><b>' + esc(d.price || "—") + '</b>';
+  if (v.length > 2) { var ch = v[v.length - 1] - v[0]; h += '<span class="small ' + (ch >= 0 ? "up" : "dn") + '">' + (ch >= 0 ? "▲ +" : "▼ ") + ch.toFixed(2) + '$</span><span class="mute small"> grafik davomida</span>'; }
   if (v.length > 2) {
     var lo = Math.min.apply(null, v), hi = Math.max.apply(null, v), k = (hi - lo) || 1;
-    var pts = v.map(function(x, i){ return (i * 300 / (v.length - 1)).toFixed(1) + "," + (64 - (x - lo) / k * 58).toFixed(1); }).join(" ");
+    var pts = v.map(function(x, i){ return (i * 300 / (v.length - 1)).toFixed(1) + "," + (66 - (x - lo) / k * 62).toFixed(1); }).join(" ");
     var col = v[v.length - 1] >= v[0] ? "#34d27b" : "#f0605d";
     h += '<svg viewBox="0 0 300 70" preserveAspectRatio="none"><defs><linearGradient id="sp" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="' + col + '" stop-opacity=".35"/><stop offset="1" stop-color="' + col + '" stop-opacity="0"/></linearGradient></defs><polygon points="0,70 ' + pts + ' 300,70" fill="url(#sp)"/><polyline points="' + pts + '" fill="none" stroke="' + col + '" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>';
   }
@@ -3553,15 +3536,12 @@ function howCard(n){
 function isOn(d, n){ return (n === 1 ? d.cloud : d.scalp).status === "on"; }
 
 function robotList(d){
-  var h = ticker(d) + '<div class="deck">';
+  var h = ticker(d) + '<div class="card"><div class="r1"><b>ROBOTLAR</b><span class="mute small">HOLAT</span></div><table class="bots" style="margin-top:8px">';
   [1, 2].forEach(function(n){ var b = BOTS[n];
-    h += '<div class="poster" data-bot="' + n + '">' + art(n, "p" + n) + '<div class="cap"><div><h2>' + b.name + '</h2><div class="mute small">' + b.sub + '</div></div><span class="go">→</span></div></div>'; });
-  h += '</div><div class="head"><b>Robotlar</b><span class="mute small">2 · XAUUSD</span></div>';
-  [1, 2].forEach(function(n){ var b = BOTS[n];
-    h += '<div class="card line" data-bot="' + n + '"><span class="ava">' + art(n, "a" + n) + '</span><div class="mid"><b>' + b.name + '</b><div class="mute small">' + b.line + '</div>'
-      + '<div class="small" style="color:' + b.c + '">' + (isOn(d, n) ? '✅ Hisobingizga ulangan' : 'Ulash mumkin') + '</div></div><span class="mute">›</span></div>'; });
-  h += '<div class="head"><b>AURUM, 30 kun</b><span class="mute small">haqiqiy natija</span></div>' + statGrid(d.stats.month);
-  return h + '<div class="card"><b>🎬 Hisobni robotga qanday ulash</b><video controls playsinline preload="metadata" poster="/video/ulash.jpg?v=2" src="/video/ulash.mp4?v=2" style="width:100%;margin-top:12px;border-radius:14px;background:#000"></video></div>'
+    h += '<tr data-bot="' + n + '"><td><b>' + b.name + '</b><div class="mute small">' + b.line + '</div></td><td class="small">' + (isOn(d, n) ? '<span class="up">● ULANGAN</span>' : '<span class="mute">○ ULANMAGAN</span>') + ' ›</td></tr>'; });
+  h += '</table></div><div class="two"><button class="btn" data-bot="1" data-go="connect">Ulash</button><button class="btn ghost" data-bot="1" data-go="results">Natijalar</button></div>';
+  h += '<div class="head" style="padding:8px 14px 0"><b>AURUM · 30 KUN</b></div>' + statGrid(d.stats.month);
+  return h + '<div class="card"><b>VIDEO: HISOBNI ULASH</b><video controls playsinline preload="metadata" poster="/video/ulash.jpg?v=3" src="/video/ulash.mp4?v=3" style="width:100%;margin-top:12px;border-radius:4px;background:#000"></video></div>'
     + '<div class="card mute small">Savdo xavfli: pulingizni yo‘qotishingiz mumkin. O‘tgan natija kelajakdagi foydani kafolatlamaydi.</div>';
 }
 
@@ -3599,11 +3579,10 @@ function resultCards(d){
 
 function renderRobot(){
   var d = st.robot, n = st.bot, key = n + ":" + st.pane, h;
-  var deck = view.querySelector(".deck"), left = deck ? deck.scrollLeft : 0;
   view.className = st.view === key ? "" : "in"; st.view = key;
-  if (!n) { view.innerHTML = robotList(d); deck = view.querySelector(".deck"); deck.scrollLeft = left; return; }
+  if (!n) { view.innerHTML = robotList(d); return; }
   var b = BOTS[n];
-  h = '<div class="top"><button class="back" data-bot="0" aria-label="Orqaga">←</button>' + art(n, "t" + n) + '<div class="cap"><h2>' + b.name + '</h2><div class="mute small">' + b.sub + '</div></div></div><div class="seg">';
+  h = '<button class="back" data-bot="0">← ORQAGA</button><div class="card"><div class="r1"><b>' + b.name + '</b><span class="small ' + (isOn(d, n) ? "up" : "mute") + '">' + (isOn(d, n) ? "● ULANGAN" : "○ ULANMAGAN") + '</span></div><div class="mute small">' + b.sub + '</div></div><div class="seg">';
   (n === 1 ? [["how","Ishlashi"],["connect","Ulash"],["results","Natijalar"]] : [["how","Ishlashi"],["connect","Ulash"]]).forEach(function(p){
     h += '<button class="chip' + (st.pane === p[0] ? ' on' : '') + '" data-pane="' + p[0] + '">' + p[1] + '</button>'; });
   h += '</div>';
@@ -3702,7 +3681,7 @@ document.addEventListener("click", function(e){
   var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry],[data-stats],[data-reg],[data-ea],[data-broker],[data-on],[data-off],[data-edit],[data-son],[data-soff],[data-bot],[data-pane]");
   if (!t) { return; }
   if (t.hasAttribute("data-tab")) { setTab(t.getAttribute("data-tab")); }
-  else if (t.hasAttribute("data-bot")) { var to = parseInt(t.getAttribute("data-bot"), 10); st.pane = to && st.bot === 2 ? "connect" : "how"; st.bot = to; renderRobot(); window.scrollTo(0, 0); }
+  else if (t.hasAttribute("data-bot")) { var to = parseInt(t.getAttribute("data-bot"), 10); st.pane = t.getAttribute("data-go") || (to && st.bot === 2 ? "connect" : "how"); st.bot = to; renderRobot(); window.scrollTo(0, 0); }
   else if (t.hasAttribute("data-pane")) { st.pane = t.getAttribute("data-pane"); renderRobot(); }
   else if (t.hasAttribute("data-stats")) { st.stats = t.getAttribute("data-stats"); renderRobot(); }
   else if (t.hasAttribute("data-broker")) { st.broker = t.getAttribute("data-broker"); renderRobot(); }
