@@ -3365,6 +3365,13 @@ table{width:100%;border-collapse:collapse}
 .bots td{padding:13px 0;border-top:1px solid var(--line)}
 .bots td:last-child{text-align:right}
 .bots tr{cursor:pointer}
+.duo{display:flex;gap:8px;margin:10px 12px}
+.pic{flex:1;position:relative;height:300px;border:1px solid var(--line);border-radius:6px;overflow:hidden;cursor:pointer}
+.pic svg,.big svg{width:100%;height:100%;display:block}
+.pic b{position:absolute;left:10px;bottom:8px;text-shadow:0 0 8px #000,0 0 8px #000}
+.big{height:380px;margin:10px 12px;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.ava{display:block;width:60px;height:60px;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.ava svg{width:100%;height:100%}
 .two{display:flex;gap:8px;margin:10px 12px}.two .btn{margin:0}
 .back{margin:10px 12px 0;padding:8px 14px;background:transparent;border:1px solid var(--line);border-radius:4px;color:var(--text);font:inherit}
 .step{display:flex;gap:10px;border-top:1px solid var(--line);margin-top:10px;padding-top:10px}
@@ -3504,9 +3511,42 @@ var HOW = {
   2: ["Tez robot alohida hisobingizdagi oltin narxini har bir necha soniyada tekshiradi.", "Narx qisqa vaqtda bir tomonga $0.15 yursa, o‘sha tomonga bitta savdo ochadi.", "Har savdoda TP va SL $0.80 masofada turadi.", "2 daqiqada yopilmagan savdoni robot o‘zi yopadi va yana kuzatadi.", "Kuniga 500 tagacha savdo. Mablag‘ 10% kamaysa, ertagacha to‘xtaydi. Dushanba–juma 12:00–01:00 (Toshkent), muhim yangilik paytida kirmaydi."]
 };
 var BOTS = {
-  1: {name:"AURUM", sub:"XAUUSD · Signal robot", line:"Bitta aniq savdo"},
-  2: {name:"VOLT", sub:"XAUUSD · Tez robot", line:"Ko‘p savdo, xavf yuqori"}
+  1: {name:"AURUM", sub:"XAUUSD · Signal robot", line:"Bitta aniq savdo", c:"#00e08a", c2:"#04402a"},
+  2: {name:"VOLT", sub:"XAUUSD · Tez robot", line:"Ko‘p savdo, xavf yuqori", c:"#45e0ff", c2:"#063f66"}
 };
+
+function art(n, id, face){
+  var c = BOTS[n].c, w = "w" + id, k = "k" + id, sky = "s" + id, g = "g" + id;
+  var W = 'fill="url(#' + w + ')"', K = 'fill="url(#' + k + ')"';
+  function limb(d, width, paint){ return '<path d="' + d + '" fill="none" stroke="' + paint + '" stroke-width="' + width + '" stroke-linecap="round"/>'; }
+  function joint(x, y, r){ return '<circle cx="' + x + '" cy="' + y + '" r="' + r + '" ' + K + '/><circle cx="' + x + '" cy="' + y + '" r="' + (r * .4) + '" fill="none" stroke="' + c + '" stroke-opacity=".7" stroke-width="1.2"/>'; }
+  var arm = limb("M110 118L96 178", 21, "url(#" + w + ")") + joint(95, 184, 10) + limb("M94 192L88 246", 16, "url(#" + w + ")") + limb("M87 256l-2 18M93 256l1 20M81 255l-7 14", 5, "#1b1d21") + '<circle cx="87" cy="253" r="8" ' + K + '/>';
+  var leg = limb("M135 254L128 334", 30, "url(#" + w + ")") + joint(127, 344, 14) + limb("M126 356L121 440", 23, "url(#" + w + ")") + limb("M140 352L134 432", 4, "#1b1d21") + joint(120, 448, 9) + '<path d="M106 453h30l6 17q1 8-8 8H98q-9-1-6-9z" ' + K + '/>';
+  var mirror = function(x){ return x + '<g transform="matrix(-1 0 0 1 300 0)">' + x + '</g>'; };
+  var city = "";
+  [[6,330,26],[34,356,18],[56,310,20],[214,322,22],[240,350,30],[272,300,22]].forEach(function(b){ city += '<rect x="' + b[0] + '" y="' + b[1] + '" width="' + b[2] + '" height="' + (430 - b[1]) + '" fill="#0b2a2a" opacity=".75"/>'; });
+  return '<svg class="bot" viewBox="' + (face ? "95 10 110 110" : "0 0 300 500") + '" preserveAspectRatio="xMidYMid ' + (face ? "slice" : "meet") + '" aria-hidden="true"><defs>'
+    + '<linearGradient id="' + w + '" gradientUnits="userSpaceOnUse" x1="70" y1="0" x2="235" y2="0"><stop offset="0" stop-color="#7d858f"/><stop offset=".3" stop-color="#f7f9fb"/><stop offset=".62" stop-color="#c3c9d1"/><stop offset="1" stop-color="#656c76"/></linearGradient>'
+    + '<linearGradient id="' + k + '" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4a4f58"/><stop offset=".4" stop-color="#15171b"/><stop offset="1" stop-color="#050607"/></linearGradient>'
+    + '<linearGradient id="' + sky + '" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#05100f"/><stop offset=".8" stop-color="#123c38"/><stop offset="1" stop-color="#071413"/></linearGradient>'
+    + '<radialGradient id="' + g + '"><stop offset="0" stop-color="' + c + '" stop-opacity=".35"/><stop offset="1" stop-color="' + c + '" stop-opacity="0"/></radialGradient></defs>'
+    + '<rect x="-300" y="-20" width="900" height="560" fill="url(#' + sky + ')"/>' + city
+    + '<path d="M-300 70L60 8H240L600 70M60 8V430M240 8V430M8 40V440M292 40V440M-300 190H600M-300 310H600" stroke="#9adfd0" stroke-opacity=".13" stroke-width="3" fill="none"/>'
+    + '<circle cx="150" cy="190" r="170" fill="url(#' + g + ')"/>'
+    + '<path d="M62 462h176l26 24H36z" fill="' + c + '" fill-opacity=".14" stroke="' + c + '" stroke-opacity=".6"/><path d="M36 486h228v9H36z" fill="' + c + '" fill-opacity=".28"/>'
+    + mirror(leg)
+    + '<path d="M122 204h56l8 36-20 26h-32l-20-26z" ' + K + '/>' + mirror(joint(133, 248, 14))
+    + '<rect x="141" y="76" width="18" height="24" ' + K + '/>'
+    + '<path d="M113 100q37-13 74 0l5 34-18 44q-24 9-48 0l-18-44z" ' + W + '/>'
+    + '<path d="M128 96q22 12 44 0l-6 15h-32zM132 164q18 8 36 0l-4 46h-28z" ' + K + '/><path d="M136 182h28M137 193h26" stroke="#555c66" stroke-width="2"/>'
+    + '<text x="150" y="132" text-anchor="middle" font-family="monospace" font-size="9" font-weight="700" fill="#2a2f36" letter-spacing="1">' + BOTS[n].name + '</text>'
+    + '<circle cx="150" cy="147" r="4" fill="' + c + '"/>'
+    + mirror(arm) + mirror(joint(112, 112, 16))
+    + '<path d="M150 20c-20 0-30 14-29 33 1 17 14 32 29 32s28-15 29-32c1-19-9-33-29-33z" ' + K + '/>'
+    + '<path d="M132 34q8-9 20-9" stroke="#fff" stroke-opacity=".45" stroke-width="3" fill="none" stroke-linecap="round"/>'
+    + (n === 1 ? '<path d="M131 53h38" stroke="' + c + '" stroke-width="3" stroke-linecap="round"/>' : '<path d="M132 49l18 8 18-8" stroke="' + c + '" stroke-width="3" fill="none" stroke-linecap="round"/>')
+    + '</svg>';
+}
 
 function ticker(d){
   var v = d.spark || [], h = '<div class="card ticker"><div class="r1"><span class="mute small"><span class="dot' + (d.state === "closed" || d.state === "no_data" ? " off" : "") + '"></span>OLTIN · XAU/USD</span><span class="mute small">' + esc(d.price_time || "") + '</span></div><b>' + esc(d.price || "—") + '</b>';
@@ -3536,12 +3576,14 @@ function howCard(n){
 function isOn(d, n){ return (n === 1 ? d.cloud : d.scalp).status === "on"; }
 
 function robotList(d){
-  var h = ticker(d) + '<div class="card"><div class="r1"><b>ROBOTLAR</b><span class="mute small">HOLAT</span></div><table class="bots" style="margin-top:8px">';
+  var h = ticker(d) + '<div class="duo">';
+  [1, 2].forEach(function(n){ h += '<div class="pic" data-bot="' + n + '">' + art(n, "p" + n) + '<b style="color:' + BOTS[n].c + '">' + BOTS[n].name + '</b></div>'; });
+  h += '</div><div class="card"><div class="r1"><b>ROBOTLAR</b><span class="mute small">HOLAT</span></div><table class="bots" style="margin-top:8px">';
   [1, 2].forEach(function(n){ var b = BOTS[n];
-    h += '<tr data-bot="' + n + '"><td><b>' + b.name + '</b><div class="mute small">' + b.line + '</div></td><td class="small">' + (isOn(d, n) ? '<span class="up">● ULANGAN</span>' : '<span class="mute">○ ULANMAGAN</span>') + ' ›</td></tr>'; });
+    h += '<tr data-bot="' + n + '"><td style="width:74px"><span class="ava">' + art(n, "a" + n, true) + '</span></td><td><b>' + b.name + '</b><div class="mute small">' + b.line + '</div></td><td class="small">' + (isOn(d, n) ? '<span class="up">● ULANGAN</span>' : '<span class="mute">○ ULANMAGAN</span>') + ' ›</td></tr>'; });
   h += '</table></div><div class="two"><button class="btn" data-bot="1" data-go="connect">Ulash</button><button class="btn ghost" data-bot="1" data-go="results">Natijalar</button></div>';
   h += '<div class="head" style="padding:8px 14px 0"><b>AURUM · 30 KUN</b></div>' + statGrid(d.stats.month);
-  return h + '<div class="card"><b>VIDEO: HISOBNI ULASH</b><video controls playsinline preload="metadata" poster="/video/ulash.jpg?v=3" src="/video/ulash.mp4?v=3" style="width:100%;margin-top:12px;border-radius:4px;background:#000"></video></div>'
+  return h + '<div class="card"><b>VIDEO: HISOBNI ULASH</b><video controls playsinline preload="metadata" poster="/video/ulash.jpg?v=4" src="/video/ulash.mp4?v=4" style="width:100%;margin-top:12px;border-radius:4px;background:#000"></video></div>'
     + '<div class="card mute small">Savdo xavfli: pulingizni yo‘qotishingiz mumkin. O‘tgan natija kelajakdagi foydani kafolatlamaydi.</div>';
 }
 
@@ -3582,7 +3624,7 @@ function renderRobot(){
   view.className = st.view === key ? "" : "in"; st.view = key;
   if (!n) { view.innerHTML = robotList(d); return; }
   var b = BOTS[n];
-  h = '<button class="back" data-bot="0">← ORQAGA</button><div class="card"><div class="r1"><b>' + b.name + '</b><span class="small ' + (isOn(d, n) ? "up" : "mute") + '">' + (isOn(d, n) ? "● ULANGAN" : "○ ULANMAGAN") + '</span></div><div class="mute small">' + b.sub + '</div></div><div class="seg">';
+  h = '<button class="back" data-bot="0">← ORQAGA</button><div class="big">' + art(n, "t" + n) + '</div><div class="card"><div class="r1"><b>' + b.name + '</b><span class="small ' + (isOn(d, n) ? "up" : "mute") + '">' + (isOn(d, n) ? "● ULANGAN" : "○ ULANMAGAN") + '</span></div><div class="mute small">' + b.sub + '</div></div><div class="seg">';
   (n === 1 ? [["how","Ishlashi"],["connect","Ulash"],["results","Natijalar"]] : [["how","Ishlashi"],["connect","Ulash"]]).forEach(function(p){
     h += '<button class="chip' + (st.pane === p[0] ? ' on' : '') + '" data-pane="' + p[0] + '">' + p[1] + '</button>'; });
   h += '</div>';
