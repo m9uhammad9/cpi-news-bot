@@ -1428,6 +1428,29 @@ async def fetch_twelve(size: int) -> dict:
             return await r.json(content_type=None)
 
 
+async def fill_history(before: str) -> int:
+    """Grafikdagi yetishmagan shamlarni to'ldiradi. Signal dvigateli ularni qayta ishlamaydi."""
+    global _poll_count
+    _poll_count += 1
+    try:
+        data = await fetch_twelve(4500)
+        cutoff = (utc_now() - timedelta(days=3)).strftime(TS_FMT)
+        rows = [
+            (b["ts"], b["o"], b["h"], b["l"], b["c"])
+            for b in parse_twelve(data, utc_now())
+            if cutoff <= b["ts"] < before
+        ]
+        async with aiosqlite.connect(DB_NAME) as db:
+            cur = await db.executemany("INSERT OR IGNORE INTO bars (ts, o, h, l, c) VALUES (?, ?, ?, ?, ?)", rows)
+            await db.commit()
+        await load_bars()
+    except Exception:
+        log.exception("Narx tarixini to'ldirishda xato")
+        return 0
+    log.info("Narx tarixi: %s ta yetishmagan sham qo'shildi", cur.rowcount)
+    return cur.rowcount
+
+
 async def poll_once() -> int:
     global _poll_day, _poll_count, _poll_pause_until, _last_delay_warn
     now = utc_now()
@@ -1451,6 +1474,8 @@ async def poll_once() -> int:
     bars = parse_twelve(data, now)
     last_ts = BARS[-1]["ts"] if BARS else ""
     new = [b for b in bars if b["ts"] > last_ts]
+    if last_ts and new and (_parse_ts(new[0]["ts"]) - _parse_ts(last_ts)).total_seconds() > 90:
+        await fill_history(new[0]["ts"])
     for i, bar in enumerate(new):
         await store_bar(bar)
         await process_bar(bar, engine=(i == len(new) - 1))
@@ -1468,6 +1493,7 @@ async def price_poll_loop():
     if not TWELVEDATA_API_KEY:
         return
     log.info("Narx manbai: Twelve Data (%s)", PRICE_SYMBOL)
+    await fill_history(BARS[-1]["ts"] if BARS else (utc_now() - timedelta(minutes=5)).strftime(TS_FMT))
     while True:
         try:
             now = utc_now()
