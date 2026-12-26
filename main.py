@@ -1400,6 +1400,63 @@ _poll_pause_until = 0.0
 _last_delay_warn = -1e9
 
 
+def good_friday(year: int):
+    a, b, c = year % 19, year // 100, year % 100
+    d = (19 * a + b - b // 4 - (b - (b + 8) // 25 + 1) // 3 + 15) % 30
+    e = (32 + 2 * (b % 4) + 2 * (c // 4) - d - c % 4) % 7
+    f = d + e - 7 * ((a + 11 * d + 22 * e) // 451) + 114
+    return datetime(year, f // 31, f % 31 + 1).date() - timedelta(days=2)
+
+
+def market_open(t: datetime) -> bool:
+    """Oltin bozori (Nyu-York vaqti): yakshanba 18:00 dan juma 17:00 gacha, har kuni 17-18 tanaffus."""
+    ny = t.astimezone(ZoneInfo("America/New_York"))
+    wd, hm, md = ny.weekday(), ny.hour * 60 + ny.minute, (ny.month, ny.day)
+    if wd == 5 or (wd == 4 and hm >= 17 * 60) or (wd == 6 and hm < 18 * 60) or 17 * 60 <= hm < 18 * 60:
+        return False
+    # Bayramlar: Rojdestvo, Yangi yil, Good Friday va bayram arafasidagi erta yopilish
+    if md in ((12, 25), (1, 1)) and hm < 18 * 60:
+        return False
+    if md == (12, 24) and 13 * 60 + 45 <= hm < 18 * 60:
+        return False
+    return ny.date() != good_friday(ny.year)
+
+
+def bar_open(ts: str) -> bool:
+    return market_open(_parse_ts(ts) - timedelta(minutes=1))
+
+
+def feed_frozen(bars: list[dict]) -> bool:
+    """Manba qotib qolgan: 30 daqiqada narx deyarli qimirlamagan."""
+    last = bars[-30:]
+    return len(last) == 30 and max(b["h"] for b in last) - min(b["l"] for b in last) < last[-1]["c"] * 0.0003
+
+
+async def drop_closed_data():
+    """Bozor yopiq paytda yozilgan soxta shamlar va o'sha paytda chiqqan avto-signallarni bekor qiladi."""
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute("SELECT ts FROM bars")
+        fake = [(ts,) for (ts,) in await cur.fetchall() if not bar_open(ts)]
+        await db.executemany("DELETE FROM bars WHERE ts = ?", fake)
+        cur = await db.execute(
+            "SELECT id, created_at FROM gold_signals WHERE status != 'CANCEL' AND strategy != 'MANUAL'"
+        )
+        bad = [i for i, created in await cur.fetchall() if not market_open(_parse_ts(created))]
+        for i in bad:
+            await db.execute(
+                "UPDATE gold_signals SET status = 'CANCEL', live = 0, result_pips = NULL, closed_at = ? WHERE id = ?",
+                (utc_now().strftime(TS_FMT), i),
+            )
+        await db.commit()
+    await load_bars()
+    log.info("Bozor yopiq vaqt: %s ta sham o'chirildi, %s ta signal bekor qilindi", len(fake), len(bad))
+    if bad:
+        await notify_admins(
+            "⚠️ Bozor yopiq paytda chiqqan signal bekor qilindi: " + ", ".join(f"#{i}" for i in bad)
+            + ". Obunachilarga xabar yuborilmadi."
+        )
+
+
 def parse_twelve(data: dict, now: datetime) -> list[dict]:
     out = []
     for v in reversed(data.get("values") or []):
@@ -1409,7 +1466,7 @@ def parse_twelve(data: dict, now: datetime) -> list[dict]:
         except (KeyError, ValueError, TypeError):
             continue
         close_t = open_t + timedelta(minutes=1)
-        if close_t > now:
+        if close_t > now or not market_open(open_t):
             continue
         out.append({"ts": close_t.strftime(TS_FMT), "o": o, "h": h, "l": l, "c": c})
     return out
@@ -1493,11 +1550,12 @@ async def price_poll_loop():
     if not TWELVEDATA_API_KEY:
         return
     log.info("Narx manbai: Twelve Data (%s)", PRICE_SYMBOL)
+    await drop_closed_data()
     await fill_history(BARS[-1]["ts"] if BARS else (utc_now() - timedelta(minutes=5)).strftime(TS_FMT))
     while True:
         try:
             now = utc_now()
-            if now.weekday() < 5 and TRADE_START_UTC <= now.hour < TRADE_END_UTC:
+            if market_open(now) and now.weekday() < 5 and TRADE_START_UTC <= now.hour < TRADE_END_UTC:
                 await poll_once()
         except Exception:
             log.exception("Narx so'rovida xato")
@@ -1760,7 +1818,7 @@ async def engine_step():
     now = utc_now()
     if now.weekday() >= 5 or not (TRADE_START_UTC <= now.hour < TRADE_END_UTC):
         return
-    if not bars_ok(BARS):
+    if not bars_ok(BARS) or not market_open(utc_now()) or feed_frozen(BARS):
         return
     if (now - _parse_ts(BARS[-1]["ts"])).total_seconds() > 180:
         return
@@ -3727,7 +3785,7 @@ function levels(d){
 
 function ticker(d){
   var v = (d.candles || {})[st.tf] || [], all = v, stale = all.length && Date.now() / 1000 - all[all.length - 1][0] > st.tf * 60 + 300,
-    h = '<div class="ticker"><div class="quote"><div><b>XAUUSD · M' + st.tf + '</b><span>Gold vs US Dollar</span><span><span class="dot' + (stale ? " off" : "") + '"></span>' + (stale ? "Narx yangilanmayapti" : "Jonli, daqiqalik") + ' · ' + esc(d.price_time || "") + '</span></div><strong>' + esc(d.price || "—") + '</strong></div>';
+    h = '<div class="ticker"><div class="quote"><div><b>XAUUSD · M' + st.tf + '</b><span>Gold vs US Dollar</span><span><span class="dot' + (stale || d.market_closed ? " off" : "") + '"></span>' + (d.market_closed ? "Bozor yopiq" : stale ? "Narx yangilanmayapti" : "Jonli, daqiqalik") + ' · ' + esc(d.price_time || "") + '</span></div><strong>' + esc(d.price || "—") + '</strong></div>';
   var chart = chartSvg(d);
   h += '<div class="tfs">';
   [["1", "M1"], ["5", "M5"], ["15", "M15"]].forEach(function(t){ h += '<button class="chip' + (st.tf === t[0] ? ' on' : '') + '" data-tf="' + t[0] + '">' + t[1] + '</button>'; });
@@ -4142,9 +4200,9 @@ async def robot_state() -> dict:
     expected = None
     if sig and not sig.get("paper"):
         state = "open"
-    elif now.weekday() >= 5 or not (TRADE_START_UTC <= now.hour < TRADE_END_UTC):
+    elif not market_open(now) or now.weekday() >= 5 or not (TRADE_START_UTC <= now.hour < TRADE_END_UTC):
         state = "closed"
-    elif not fresh:
+    elif not fresh or feed_frozen(BARS):
         state = "no_data"
     else:
         pre = detect_prealert(BARS)
@@ -4297,6 +4355,7 @@ async def api_robot(request):
         end = (_parse_ts(shown["closed_at"]) + timedelta(minutes=10)).strftime(TS_FMT)
     data["chart"] = chart_signal(shown) if shown else None
     data["candles"] = await chart_candles(end=end)
+    data["market_closed"] = not market_open(utc_now())
     data["rules"] = {"sl": " / ".join(map(str, SL_STEPS)), "tp": " / ".join(map(str, TP_PIPS))}
     return _api_json({"ok": True, **data})
 
