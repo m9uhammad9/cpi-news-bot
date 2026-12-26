@@ -1414,12 +1414,15 @@ def market_open(t: datetime) -> bool:
     wd, hm, md = ny.weekday(), ny.hour * 60 + ny.minute, (ny.month, ny.day)
     if wd == 5 or (wd == 4 and hm >= 17 * 60) or (wd == 6 and hm < 18 * 60) or 17 * 60 <= hm < 18 * 60:
         return False
-    # Bayramlar: Rojdestvo, Yangi yil, Good Friday va bayram arafasidagi erta yopilish
-    if md in ((12, 25), (1, 1)) and hm < 18 * 60:
+    # Erta yopilish: Rojdestvo arafasi
+    if md == (12, 24) and hm >= 13 * 60 + 45 and hm < 18 * 60:
         return False
-    if md == (12, 24) and 13 * 60 + 45 <= hm < 18 * 60:
+    # 18:00 dan boshlangan sessiya ertangi kunga tegishli: bayram arafasi kechqurun bozor ochilmaydi
+    day = (ny + timedelta(hours=6)).date()
+    if (day.month, day.day) in ((12, 25), (1, 1)) or day == good_friday(day.year):
         return False
-    return ny.date() != good_friday(ny.year)
+    # Rojdestvo shanbaga to‘g‘ri kelsa, juma kuni dam
+    return not (day.month == 12 and day.day == 24 and day.weekday() == 4)
 
 
 def bar_open(ts: str) -> bool:
