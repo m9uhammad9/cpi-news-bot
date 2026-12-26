@@ -2837,6 +2837,24 @@ def parse_calendar(page: str) -> list[str]:
     return [datetime.strptime(d, "%B %d, %Y").strftime("%Y-%m-%d") for d in found]
 
 
+# Eski yillar: ALFRED ochiq sahifasidagi "vintage" (e'lon qilingan) sanalar, kalitsiz
+ALFRED_URL = "https://alfred.stlouisfed.org/series/downloaddata"
+ALFRED_SERIES = {"CPI": "CPIAUCSL", "NFP": "PAYEMS", "PPI": "PPIFIS", "GDP": "GDP"}
+
+
+def parse_vintages(page: str, first: str, last: str) -> list[str]:
+    """[first, last) oralig'idagi ish kunlari."""
+    days = set(re.findall(r'value="(\d{4}-\d{2}-\d{2})"', page))
+    return sorted(d for d in days if first <= d < last and datetime.strptime(d, "%Y-%m-%d").weekday() < 5)
+
+
+def one_per_release(days: list[str]) -> list[str]:
+    """Bir hafta ichida ikki sana bo'lsa (yillik qayta hisob, keyin e'lon), keyingisi qoladi."""
+    days = sorted(set(days))
+    d = [datetime.strptime(x, "%Y-%m-%d") for x in days]
+    return [x for i, x in enumerate(days) if i + 1 == len(days) or (d[i + 1] - d[i]).days > 7]
+
+
 def _release_time(day: str, code: str) -> datetime:
     hour, minute = (14, 0) if code == "FOMC" else (8, 30)
     d = datetime.strptime(day, "%Y-%m-%d")
@@ -2873,14 +2891,15 @@ async def release_times() -> list[tuple[str, datetime]]:
                     params = {"rid": rid, "vs": first.strftime("%Y-%m-%d"), "ve": now.strftime("%Y-%m-%d")}
                     async with session.get(FRED_CALENDAR_URL, params=params) as r:
                         days = parse_calendar(await r.text())
-                # Bir oyda bitta e'lon: qayta hisob-kitob sanalari tashlab yuboriladi
-                by_month = {d[:7]: d for d in sorted(days)}
+                    async with session.get(ALFRED_URL, params={"seid": ALFRED_SERIES[code]}) as r:
+                        days += parse_vintages(await r.text(), first.strftime("%Y-%m-%d"), "2025-01-01")
+                days = one_per_release(days)
             except Exception as e:
                 log.warning("FRED %s sanalari olinmadi: %s", code, type(e).__name__)
                 continue
-            if not by_month:
+            if not days:
                 log.warning("FRED %s taqvimida sana topilmadi", code)
-            out += [(code, _release_time(d, code)) for d in by_month.values()]
+            out += [(code, _release_time(d, code)) for d in days]
     done_before = now - timedelta(minutes=REACTION_MIN + 5)
     return sorted([x for x in out if first <= x[1] <= done_before], key=lambda x: x[1], reverse=True)
 
@@ -4154,13 +4173,12 @@ function renderHistory(){
     + '<div class="stat"><span class="mute small">O‘rtacha otkat</span><b>' + esc(s.avg_otkat) + ' pip</b></div>'
     + '<div class="stat"><span class="mute small">Yo‘nalish ▲ / ▼</span><b>' + esc(s.up) + ' / ' + esc(s.dn) + '</b></div></div>';
   h += '<div class="card" style="margin-top:12px"><button class="btn" style="margin-top:0" data-pdf="1">📄 PDF ni chatga yuborish</button></div>';
-  var rows = d.rows.slice(0, 100);
+  var rows = d.rows;
   for (i = 0; i < rows.length; i++) {
     var r = rows[i];
     h += '<div class="card item"><div class="r1"><span>' + esc(r.date) + ' · <b>' + esc(r.label) + '</b></span><span class="' + (r.dir === "▲" ? "up" : "dn") + '">' + esc(r.dir) + ' ' + esc(r.move) + ' pip</span></div>'
       + '<div class="mute small">' + esc(r.price) + ' → ' + esc(r.peak) + ' → ' + esc(r.back) + ' · otkat ' + esc(r.otkat) + ' pip (' + esc(r.pct) + ')</div></div>';
   }
-  if (s.n > 100) { h += '<div class="mute small" style="padding:6px 20px">Yana ' + esc(s.n - 100) + ' ta yozuv PDF da.</div>'; }
   h += '<div class="card"><b>' + esc(st.years) + ' yil: jami ' + esc(s.n) + ' ta yangilik</b><div style="margin-top:8px"><span class="up">BUY (narx ko‘tarildi): ' + esc(s.up) + ' ta</span><br><span class="dn">SELL (narx tushdi): ' + esc(s.dn) + ' ta</span></div>'
     + '<div class="mute small" style="margin-top:8px">Yozuvlar ' + esc(s.since) + ' dan beri. Bu yangilikdan keyingi haqiqiy narx yo‘nalishi, bot signallari emas.</div></div>';
   view.innerHTML = h;
@@ -4412,7 +4430,7 @@ async def api_history(request):
     ao = sum(r["_otkat"] for r in rows) / n if n else 0.0
     up = sum(1 for r in rows if r["dir"] == "▲")
     since = rows[-1]["date"] if rows else ""
-    rows = rows[:300]
+    rows = rows[:1000]
     for r in rows:
         del r["_move"], r["_otkat"]
     return _api_json(
