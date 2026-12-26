@@ -3429,7 +3429,8 @@ async def sub_buy(callback: CallbackQuery):
 async def payment_photo(message: Message):
     uid = message.from_user.id
     # Adminga murojaat rasmi va adminning rasmli javobi support_handlers'ga o‘tsin
-    if is_support_waiting(uid) or (uid in ADMIN_IDS and message.reply_to_message):
+    # admin to'lov qilmaydi: uning yuborgan rasmi (masalan, kanal signali) chek emas
+    if is_support_waiting(uid) or uid in ADMIN_IDS:
         raise SkipHandler
     async with aiosqlite.connect(DB_NAME) as db:
         db.row_factory = aiosqlite.Row

@@ -27,6 +27,22 @@ TP_RE = re.compile(r"\b(?:tp|take\s*profit|тейк(?:\s*профит)?)(?:\s*[1
 ENTRY_RE = re.compile(r"(?:\b(?:buy|sell|entry|kirish|вход)\b|@)(?:\s*(?:limit|stop|now|zone))?[^\d\n]{0,14}(\d{4,5}(?:[.,]\d{1,2})?)", re.I)
 
 
+OTHER = re.compile(r"btc|bitcoin|биткоин|\beth|eur|gbp|jpy|usdt|nas\d*|us30|\boil\b|нефть|silver|xag", re.I)
+ZONE_RE = re.compile(r"(?<![\d.,])(\d{4}|\d{2})\s*[-–—]\s*(\d{4}|\d{2})(?![\d.,:]|\s*(?:pips|%))", re.I)
+NOW_RE = re.compile(r"\b(now|hozir|сейчас)\b", re.I)
+STOP_LINE = re.compile(r"^\s*(?:sl|stop(?:\s*loss)?|стоп)\s*[:\-]?\s*(\d{4,5}(?:[.,]\d{1,2})?)", re.I)
+ZONE_SL_PIPS = 50   # SL yozilmasa: zonaning uzoq chetidan shuncha narida
+DEFAULT_SL_PIPS = 80  # zona ham bo'lmasa
+
+
+def stop_update(text: str) -> float | None:
+    """Alohida "Stop 3574" xabari: oldingi signalning SL i."""
+    if BUY.search(text) or SELL.search(text) or OTHER.search(text):
+        return None
+    m = STOP_LINE.match(text)
+    return float(m[1].replace(",", ".")) if m else None
+
+
 def channel_name(text: str) -> str | None:
     """Havola yoki @nom. Yopiq (taklif) havolalar qabul qilinmaydi."""
     m = re.fullmatch(r"(?:(?:https?://)?t(?:elegram)?\.me/(?:s/)?|@)?([A-Za-z][A-Za-z0-9_]{3,31})/?(?:\d+)?", text.strip())
@@ -34,26 +50,59 @@ def channel_name(text: str) -> str | None:
 
 
 def parse_signal(text: str) -> dict | None:
-    """XAUUSD signali bo'lsa {side, entry|None, sl, tp} (narx yoki pip masofa), aks holda None."""
-    if not GOLD.search(text):
-        return None
+    """Oltin signali bo'lsa {side, entry, entry2, sl, tp}; yozilmagan qiymat None. Aks holda None."""
     buy, sell = bool(BUY.search(text)), bool(SELL.search(text))
-    sl, tp = SL_RE.search(text), TP_RE.search(text)
-    if buy == sell or not sl or not tp:
+    if buy == sell or OTHER.search(text):
         return None
     num = lambda s: float(s.replace(",", "."))
-    entry = ENTRY_RE.search(SL_RE.sub(" ", TP_RE.sub(" ", text)))
-    return {"side": "BUY" if buy else "SELL", "entry": num(entry[1]) if entry else None, "sl": num(sl[1]), "tp": num(tp[1])}
+    sl, tp = SL_RE.search(text), TP_RE.search(text)
+    if not sl:
+        sl = next((m for m in map(STOP_LINE.match, text.split("\n")) if m), None)
+    rest = SL_RE.sub(" ", TP_RE.sub(" ", "\n".join(x for x in text.split("\n") if not STOP_LINE.match(x))))
+    gold = bool(GOLD.search(text))
+    zone = ZONE_RE.search(rest)
+    entry = entry2 = None
+    if zone:
+        entry, entry2 = num(zone[1]), num(zone[2])
+    else:
+        m = ENTRY_RE.search(rest)
+        if m:
+            entry = num(m[1])
+        if not gold or not (m or NOW_RE.search(text) or (sl and tp)):
+            return None
+    return {"side": "BUY" if buy else "SELL", "entry": entry, "entry2": entry2,
+            "sl": num(sl[1]) if sl else None, "tp": num(tp[1]) if tp else None}
+
+
+def _full(v: float, price: float) -> float:
+    """"87-82" kabi qisqa yozuv: joriy narxga eng yaqin to'liq narx."""
+    if v >= 100:
+        return v
+    base = price // 100 * 100 + v
+    return min((base - 100, base, base + 100), key=lambda x: abs(x - price))
 
 
 def levels(sig: dict, price: float):
     """(entry, sl, tp) narxlarda; mantiqsiz bo'lsa None."""
     sg = 1 if sig["side"] == "BUY" else -1
-    entry = sig["entry"] or price
+    far = None
+    if sig["entry"] and sig.get("entry2"):
+        first = _full(sig["entry"], price)
+        lo, hi = sorted((first, _full(sig["entry2"], first)))
+        entry = min(max(price, lo), hi)  # narx zonada bo'lsa shu zahoti, aks holda yaqin chetidan
+        far = lo if sg > 0 else hi
+    else:
+        entry = sig["entry"] or price
     if abs(entry - price) > 0.03 * price:
         return None
-    sl = sig["sl"] if sig["sl"] >= 1000 else entry - sg * sig["sl"] * PIP
-    tp = sig["tp"] if sig["tp"] >= 1000 else entry + sg * sig["tp"] * PIP
+    if sig["sl"] is None:
+        sl = far - sg * ZONE_SL_PIPS * PIP if far is not None else entry - sg * DEFAULT_SL_PIPS * PIP
+    else:
+        sl = sig["sl"] if sig["sl"] >= 1000 else entry - sg * sig["sl"] * PIP
+    if sig["tp"] is None:
+        tp = entry + sg * abs(entry - sl)  # TP yozilmasa SL masofasicha (1:1)
+    else:
+        tp = sig["tp"] if sig["tp"] >= 1000 else entry + sg * sig["tp"] * PIP
     return (entry, sl, tp) if sg * (entry - sl) > 0 and sg * (tp - entry) > 0 else None
 
 
@@ -85,6 +134,9 @@ async def init(db_path: str):
         cols = [r[1] for r in await (await db.execute("PRAGMA table_info(watch_channels)")).fetchall()]
         if "reported_week" not in cols:
             await db.execute("ALTER TABLE watch_channels ADD COLUMN reported_week TEXT")
+        post_cols = [r[1] for r in await (await db.execute("PRAGMA table_info(watch_posts)")).fetchall()]
+        if "raw_entry2" not in post_cols:
+            await db.execute("ALTER TABLE watch_posts ADD COLUMN raw_entry2 REAL")
         await db.execute("CREATE TABLE IF NOT EXISTS channel_access (user_id INTEGER PRIMARY KEY, label TEXT, granted TEXT NOT NULL)")
         await db.execute("CREATE TABLE IF NOT EXISTS tg_names (user_id INTEGER PRIMARY KEY, username TEXT NOT NULL)")
         await db.commit()
@@ -157,9 +209,10 @@ async def add(db_path: str, name: str, now: datetime) -> str:
         await db.execute("INSERT INTO watch_channels (name, added, reported, checked) VALUES (?, ?, ?, ?)", (name, ts, ts, ts))
         await db.commit()
     found = sum(1 for p in posts if parse_signal(p["text"]))
-    return (f"✅ @{name} qo‘shildi. Tekshirishni boshladim: hozirdan keyingi signallar kuzatiladi, natija /kanal da.\n"
-            f"Sahifadagi oxirgi {len(posts)} ta postdan {found} tasi signal sifatida o‘qildi."
-            + ("" if found else "\n⚠️ Bu kanal signallari formatini o‘qiy olmayotgan bo‘lishim mumkin. Bitta signal namunasini menga ko‘rsating."))
+    return (f"✅ @{name} qo‘shildi. Tekshirishni boshladim: hozirdan keyingi oltin signallari kuzatiladi, "
+            "o‘chirmaguningizcha saqlanadi. Natija: /kanal\n"
+            + (f"Oxirgi {len(posts)} ta postdan {found} tasi oltin signali sifatida o‘qildi." if found else
+               f"Oxirgi {len(posts)} ta postda oltin signali topilmadi (bitcoin va boshqa aktivlar tekshirilmaydi)."))
 
 
 async def remove(db_path: str, name: str) -> str:
@@ -185,11 +238,14 @@ async def apply_page(db_path: str, name: str, added: str, posts: list[dict]):
                     continue
                 s = parse_signal(p["text"]) or {}
                 await db.execute(
-                    "INSERT INTO watch_posts (name, msg, posted, text, side, raw_entry, raw_sl, raw_tp, status) "
-                    "VALUES (?,?,?,?,?,?,?,?,?)",
-                    (name, p["id"], p["ts"], p["text"], s.get("side"), s.get("entry"), s.get("sl"), s.get("tp"),
-                     "NEW" if s else None),
+                    "INSERT INTO watch_posts (name, msg, posted, text, side, raw_entry, raw_entry2, raw_sl, raw_tp, status) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (name, p["id"], p["ts"], p["text"], s.get("side"), s.get("entry"), s.get("entry2"), s.get("sl"),
+                     s.get("tp"), "NEW" if s else None),
                 )
+                stop = None if s else stop_update(p["text"])
+                if stop:
+                    await _apply_stop(db, name, p["ts"], stop)
             else:
                 if old["text"] != p["text"]:
                     await db.execute("UPDATE watch_posts SET text = ?, edited = 1 WHERE name = ? AND msg = ?",
@@ -200,6 +256,25 @@ async def apply_page(db_path: str, name: str, added: str, posts: list[dict]):
             if msg >= low and msg not in seen:
                 await db.execute("UPDATE watch_posts SET deleted = 1 WHERE name = ? AND msg = ?", (name, msg))
         await db.commit()
+
+
+async def _apply_stop(db, name: str, ts: str, stop: float):
+    """Keyin yozilgan SL ni SL siz kutilayotgan yoki ochiq signalga qo'yadi."""
+    since = (datetime.strptime(ts, TS) - EXPIRY).strftime(TS)
+    row = await (await db.execute(
+        "SELECT msg, side, entry, raw_tp FROM watch_posts WHERE name = ? AND raw_sl IS NULL AND posted >= ? "
+        "AND status IN ('NEW', 'WAIT', 'OPEN') ORDER BY msg DESC LIMIT 1", (name, since))).fetchone()
+    if not row:
+        return
+    msg, side, entry, raw_tp = row
+    sg = 1 if side == "BUY" else -1
+    if entry is None:  # hali narx qo'yilmagan
+        await db.execute("UPDATE watch_posts SET raw_sl = ? WHERE name = ? AND msg = ?", (stop, name, msg))
+    elif sg * (entry - stop) > 0 and abs(entry - stop) <= 0.03 * entry:
+        await db.execute("UPDATE watch_posts SET raw_sl = ?, sl = ? WHERE name = ? AND msg = ?", (stop, stop, name, msg))
+        if raw_tp is None:
+            await db.execute("UPDATE watch_posts SET tp = ? WHERE name = ? AND msg = ?",
+                             (entry + sg * abs(entry - stop), name, msg))
 
 
 async def poll(db_path: str, now: datetime):
@@ -230,7 +305,8 @@ async def track(db_path: str, bar: dict):
             sg = 1 if buy else -1
             status = r["status"]
             if status == "NEW":
-                lv = levels({"side": r["side"], "entry": r["raw_entry"], "sl": r["raw_sl"], "tp": r["raw_tp"]}, bar["o"])
+                lv = levels({"side": r["side"], "entry": r["raw_entry"], "entry2": r["raw_entry2"],
+                             "sl": r["raw_sl"], "tp": r["raw_tp"]}, bar["o"])
                 if not lv:
                     await save(r, status="BAD")
                     continue
@@ -277,24 +353,30 @@ async def report(db_path: str, days: int | None = None, now: datetime | None = N
         n = {k: sum(r["status"] == k for r in sig) for k in ("TP", "SL", "EXP", "OPEN", "NEW", "WAIT", "MISSED", "BAD")}
         closed = [r for r in sig if r["pips"] is not None]
         wins = sum(r["pips"] > 0 for r in closed)
+        no_levels = sum(r["raw_sl"] is None or r["raw_tp"] is None for r in sig)
         net = round(sum(r["pips"] for r in closed), 1)
         stats.append((net, ch, n, len(sig), len(closed), wins,
-                      sum(r["deleted"] for r in p), sum(r["deleted"] for r in sig), sum(r["edited"] for r in sig)))
+                      sum(r["deleted"] for r in p), sum(r["deleted"] for r in sig), sum(r["edited"] for r in sig), no_levels))
     stats.sort(key=lambda s: -s[0])
     period = {7: "1 haftalik", 30: "1 oylik"}.get(days, "barcha davr")
     lines = [f"🔎 <b>Kanal tekshirgich</b> (yopiq bo‘lim), {period} natija"]
-    for i, (net, ch, n, total, closed, wins, gone, gone_sig, edited) in enumerate(stats, 1):
-        rate = f"{100 * wins / closed:.0f}%" if closed else "–"
+    for i, (net, ch, n, total, closed, wins, gone, gone_sig, edited, no_levels) in enumerate(stats, 1):
+        pct = lambda k, of: f" ({100 * k / of:.0f}%)" if of else ""
+        rate = f"{100 * wins / closed:.0f}% ({closed} tadan {wins} tasi foydali)" if closed else "hali yopilgan signal yo‘q"
         lines.append(
             f"\n<b>{i}. @{ch['name']}</b> ({ch['added'][:10]} dan)\n"
+            f"Ishonchlilik: <b>{rate}</b>\n"
+            f"Natija: <b>{net:+.1f} pips</b> (0.01 lotda {net * 0.1:+.2f}$)\n"
             f"Signal: {total} · yopilgan: {closed} · ochiq/kutilyapti: {n['OPEN'] + n['NEW'] + n['WAIT']}\n"
-            f"TP: {n['TP']} · SL: {n['SL']} · muddati tugagan: {n['EXP']} · narx yetmagan: {n['MISSED']} · xato darajali: {n['BAD']}\n"
-            f"Foydali: <b>{rate}</b> · natija: <b>{net:+.1f} pips</b> (0.01 lotda {net * 0.1:+.2f}$)\n"
-            f"O‘chirilgan signal: {gone_sig} (jami post: {gone}) · o‘zgartirilgan signal: {edited}"
+            f"TP: {n['TP']}{pct(n['TP'], closed)} · SL: {n['SL']}{pct(n['SL'], closed)} · muddati tugagan: {n['EXP']}{pct(n['EXP'], closed)}\n"
+            f"Narx yetmagan: {n['MISSED']} · xato darajali: {n['BAD']}\n"
+            f"O‘chirilgan signal: {gone_sig}{pct(gone_sig, total)} (jami post: {gone}) · o‘zgartirilgan: {edited}{pct(edited, total)}\n"
+            f"SL yoki TP yozilmagan signal: {no_levels}{pct(no_levels, total)}"
         )
     if any(s[4] < 20 for s in stats):
         lines.append("\n⚠️ 20 tadan kam yopilgan signal bilan kanalga baho berib bo‘lmaydi.")
-    lines.append("Faqat TP1 hisoblanadi; 1.6 pips spred ayirilgan.")
+    lines.append("Faqat TP1 hisoblanadi; 1.6 pips spred ayirilgan. SL yozilmasa zonadan 50 pips nariga (zona bo‘lmasa 80 pips), "
+                 "TP yozilmasa SL masofasicha (1:1) deb olinadi.")
     return "\n".join(lines)
 
 
