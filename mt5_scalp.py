@@ -20,13 +20,18 @@ MOVE = 0.15  # oxirgi WINDOW soniyada shuncha yurgan bo‘lsa, o‘sha tomonga k
 WINDOW = 12
 MAX_HOLD = 120  # soniya
 MAX_SPREAD = 0.30
-MAX_TRADES = 500  # bir kunda
-MAX_DAY_LOSS = 0.10  # kun boshidagi mablag‘ning shu qismi yo‘qotilsa, ertagacha to‘xtaydi
+MAX_TRADES = 100  # bir kunda
+LOSS_STREAK = 3  # ketma-ket shuncha zarardan keyin tanaffus
+PAUSE = 1800  # soniya
+MAX_DAY_LOSS = 0.05  # kun boshidagi mablag‘ning shu qismi yo‘qotilsa, ertagacha to‘xtaydi
 MAX_LOT = 0.10
 DEMO = "ACCOUNT_TRADE_MODE_DEMO"
 
 _prices: dict[int, list[tuple[float, float]]] = {}
 _opened: dict[str, float] = {}
+_before: dict[int, float] = {}  # savdo ochilishidan oldingi mablag‘
+_streak: dict[int, int] = {}
+_paused: dict[int, float] = {}
 
 
 async def init(db_path: str):
@@ -93,13 +98,22 @@ async def step(session, db_path: str, row: dict, day: str, entries: bool, is_adm
             if now - _opened.setdefault(str(p["id"]), now) >= MAX_HOLD:
                 await cloud._request(session, "POST", base + "/trade",
                                      {"actionType": "POSITION_CLOSE_ID", "positionId": str(p["id"])})
+    elif uid in _before:
+        info = await get("/account-information")
+        if not info:
+            return
+        _streak[uid] = _streak.get(uid, 0) + 1 if info["equity"] < _before.pop(uid) else 0
+        if _streak[uid] >= LOSS_STREAK:
+            _streak[uid] = 0
+            _paused[uid] = now + PAUSE
+            await notify(uid, f"⏸ Tez robot ketma-ket {LOSS_STREAK} zarardan keyin {PAUSE // 60} daqiqa dam oladi.")
     quote = await get(f"/symbols/{row['symbol']}/current-price")
     if not quote:
         return
     samples = _prices.setdefault(uid, [])
     samples.append((now, (quote["bid"] + quote["ask"]) / 2))
     del samples[:-20]
-    if mine or not entries or row["day_trades"] >= MAX_TRADES or quote["ask"] - quote["bid"] > MAX_SPREAD:
+    if mine or not entries or now < _paused.get(uid, 0) or row["day_trades"] >= MAX_TRADES or quote["ask"] - quote["bid"] > MAX_SPREAD:
         return
     side = direction(samples, now)
     if not side:
@@ -119,6 +133,7 @@ async def step(session, db_path: str, row: dict, day: str, entries: bool, is_adm
         "stopLoss": round(px - sgn * SL, 2), "takeProfit": round(px + sgn * TP, 2), "magic": MAGIC, "comment": "XS"})
     if status == 200 and (res or {}).get("stringCode") in cloud.DONE:
         _opened[str(res.get("positionId") or res.get("orderId"))] = now
+        _before[uid] = info["equity"]
     samples.clear()
 
 
