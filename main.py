@@ -37,6 +37,7 @@ from google import genai
 from google.genai import types
 import mt5_cloud
 import mt5_scalp
+import channels
 import news_demo
 import shadow
 from support_handlers import is_support_waiting, register_support_handlers
@@ -1131,6 +1132,7 @@ class ActivityMiddleware(BaseMiddleware):
         if user is not None and not getattr(user, "is_bot", False):
             try:
                 await record_activity(user.id)
+                await channels.remember(DB_NAME, user.id, user.username)
             except Exception:
                 log.exception("Faollik yozilmadi")
         return await handler(event, data)
@@ -1844,6 +1846,10 @@ async def shadow_step(bar: dict, engine: bool):
                 await shadow.enter(det, BARS[-1]["ts"])
     except Exception:
         log.exception("Yashirin sinovda xato")
+    try:
+        await channels.track(DB_NAME, bar)
+    except Exception:
+        log.exception("Kanal kuzatuvida xato")
 
 
 async def engine_step():
@@ -1969,6 +1975,90 @@ async def news_loop():
 
 
 # Admin buyruqlari
+@dp.message(Command("kanal"))
+async def cmd_kanal(message: Message):
+    admin = is_admin(message)
+    if not admin and not (message.from_user and await channels.allowed(DB_NAME, message.from_user.id)):
+        await send_safe_html(message, "Bu bo‘lim yopiq.")
+        return
+    args = (message.text or "").split()[1:]
+    if not args:
+        await send_safe_html(message, await channels.report(DB_NAME))
+        return
+    removing = args[0].lower() in ("ochir", "o‘chir", "o'chir") and len(args) > 1
+    if removing and not admin:
+        await send_safe_html(message, "Kanalni faqat admin o‘chira oladi.")
+        return
+    for raw in args[1 if removing else 0:][:10]:
+        name = channels.channel_name(raw)
+        if not name:
+            await send_safe_html(message, f"{html.escape(raw)}: bu ochiq kanal havolasi emas. Yopiq (t.me/+...) kanallar o‘qilmaydi.")
+        elif removing:
+            await send_safe_html(message, await channels.remove(DB_NAME, name))
+        else:
+            try:
+                text = await channels.add(DB_NAME, name, utc_now().replace(tzinfo=None))
+            except Exception:
+                log.exception("Kanal qo‘shilmadi")
+                text = f"@{name}: o‘qib bo‘lmadi, keyinroq urinib ko‘ring."
+            await send_safe_html(message, text)
+
+
+@dp.message(Command("ruxsat"))
+async def cmd_ruxsat(message: Message):
+    """Kanal tekshirgichga ruxsat: faqat admin beradi va tugma bilan tasdiqlaydi."""
+    if not is_admin(message):
+        await send_safe_html(message, "Bu buyruq faqat admin uchun.")
+        return
+    args = (message.text or "").split()[1:]
+    if not args:
+        rows = await channels.access_list(DB_NAME)
+        names = "\n".join(f"• {html.escape(r['label'])} (<code>{r['user_id']}</code>)" for r in rows) or "Hozircha hech kim."
+        await send_safe_html(
+            message,
+            f"🔐 <b>Kanal tekshirgichga ruxsati borlar</b>\n{names}\n\nBerish: <code>/ruxsat @nik</code> yoki <code>/ruxsat ID</code>\n"
+            "Olib tashlash: <code>/ruxsat ochir @nik</code>",
+        )
+        return
+    removing = args[0].lower() in ("ochir", "o‘chir", "o'chir") and len(args) > 1
+    found = await channels.find_user(DB_NAME, args[1] if removing else args[0])
+    if not found:
+        await send_safe_html(message, "Bu nik topilmadi. U odam botga /start yozsin, keyin qayta urinib ko‘ring. Yoki ID raqamini yozing.")
+        return
+    uid, label = found
+    if removing:
+        ok = await channels.revoke(DB_NAME, uid)
+        await send_safe_html(message, f"{html.escape(label)}: ruxsat olib tashlandi." if ok else "Unda ruxsat yo‘q edi.")
+        return
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[[
+            InlineKeyboardButton(text="✅ Tasdiqlash", callback_data=f"kr:ok:{uid}"),
+            InlineKeyboardButton(text="✖️ Bekor", callback_data="kr:no:0"),
+        ]]
+    )
+    await send_safe_html(message, f"{html.escape(label)} (<code>{uid}</code>) ga Kanal tekshirgich ochilsinmi?", reply_markup=kb)
+
+
+@dp.callback_query(F.data.startswith("kr:"))
+async def ruxsat_cb(callback: CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer("Faqat admin", show_alert=True)
+        return
+    await callback.answer()
+    _, action, raw = callback.data.split(":")
+    text = "Bekor qilindi."
+    if action == "ok":
+        uid, label = await channels.find_user(DB_NAME, raw)
+        await channels.grant(DB_NAME, uid, label, utc_now().replace(tzinfo=None))
+        text = f"✅ {html.escape(label)} ga ruxsat berildi."
+        try:
+            await bot.send_message(uid, "✅ Sizga Kanal tekshirgich ochildi. Buyruq: /kanal")
+        except Exception:
+            text += " Unga xabar yuborilmadi: u botga /start yozmagan bo‘lishi mumkin."
+    if callback.message:
+        await callback.message.edit_text(text, parse_mode="HTML")
+
+
 @dp.message(Command("sinov"))
 async def cmd_sinov(message: Message):
     if not is_admin(message):
@@ -4869,6 +4959,20 @@ async def demo_notify(uid: int, text: str):
         log.warning("Robot xabari yuborilmadi: %s", uid)
 
 
+async def channel_loop():
+    """Admin kuzatayotgan signal kanallarini o'qiydi."""
+    while True:
+        await asyncio.sleep(120)
+        try:
+            now = utc_now().replace(tzinfo=None)
+            await channels.poll(DB_NAME, now)
+            text = await channels.monthly(DB_NAME, now)
+            if text:
+                await notify_admins(text)
+        except Exception:
+            log.exception("Kanal sikli xatosi")
+
+
 async def cloud_loop():
     while True:
         await asyncio.sleep(3)
@@ -5850,6 +5954,7 @@ async def main():
     await mt5_cloud.init(DB_NAME)
     await mt5_scalp.init(DB_NAME)
     await news_demo.init(DB_NAME)
+    await channels.init(DB_NAME)
     await shadow.init(
         DB_NAME,
         pip=PIP_SIZE,
@@ -5873,6 +5978,7 @@ async def main():
     _spawn(price_poll_loop())
     _spawn(backfill_loop())
     _spawn(cloud_loop())
+    _spawn(channel_loop())
     _spawn(scalp_loop())
     register_support_handlers(
         dp=dp,
