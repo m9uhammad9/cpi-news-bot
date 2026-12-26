@@ -161,7 +161,7 @@ async def report() -> str:
 
 # --- Yangilik roboti (faqat virtual sinov) -----------------------------------
 # E'londan oldingi narxdan ±NEWS_DIST pipda ikkita stop order; birinchi ishga tushgani qoladi.
-NEWS_CODES = ("CPI", "CORE_CPI", "NFP", "PPI", "GDP", "FOMC")
+NEWS_CODES = ("CPI", "CORE_CPI", "NFP", "FOMC")  # PPI va GDP tarixda zarar bergan
 NEWS_DIST, NEWS_SL, NEWS_TP = 10, 20, 200  # pips
 NEWS_TRIGGER_BARS, NEWS_HOLD_BARS = 5, 15  # daqiqa
 NEWS_COST_PIPS = 6  # spred + sirpanish
