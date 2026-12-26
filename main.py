@@ -37,6 +37,7 @@ from google import genai
 from google.genai import types
 import mt5_cloud
 import mt5_scalp
+import shadow
 from support_handlers import is_support_waiting, register_support_handlers
 
 load_dotenv()
@@ -1817,15 +1818,33 @@ async def news_blackout() -> bool:
     )
 
 
-async def engine_step():
+async def can_enter() -> bool:
+    """Hozir yangi texnik kirish mumkinmi (savdo soati, jonli narx, yangilik yo'q)."""
     now = utc_now()
     if now.weekday() >= 5 or not (TRADE_START_UTC <= now.hour < TRADE_END_UTC):
-        return
+        return False
     if not bars_ok(BARS) or not market_open(utc_now()) or feed_frozen(BARS):
-        return
+        return False
     if (now - _parse_ts(BARS[-1]["ts"])).total_seconds() > 180:
-        return
-    if await news_blackout():
+        return False
+    return not await news_blackout()
+
+
+async def shadow_step(bar: dict, engine: bool):
+    """Yashirin sinov: jonli signallardan mustaqil, xatosi ularga ta'sir qilmaydi."""
+    try:
+        await shadow.track(bar)
+        if engine and await can_enter():
+            det = detect_signal(BARS)
+            if det:
+                await shadow.enter(det, BARS[-1]["ts"])
+    except Exception:
+        log.exception("Yashirin sinovda xato")
+
+
+async def engine_step():
+    now = utc_now()
+    if not await can_enter():
         return
     current = await open_auto_signal()
     if current:
@@ -1865,6 +1884,7 @@ async def process_bar(bar: dict, engine: bool = True):
                 await engine_step()
         except Exception:
             log.exception("Bar qayta ishlashda xato")
+        await shadow_step(bar, engine)
 
 
 async def send_news_signal(code: str, when_utc: datetime):
@@ -1945,6 +1965,14 @@ async def news_loop():
 
 
 # Admin buyruqlari
+@dp.message(Command("sinov"))
+async def cmd_sinov(message: Message):
+    if not is_admin(message):
+        await send_safe_html(message, "Bu buyruq faqat admin uchun.")
+        return
+    await send_safe_html(message, await shadow.report())
+
+
 @dp.message(Command("mode"))
 async def cmd_mode(message: Message):
     if not is_admin(message):
@@ -5788,6 +5816,17 @@ async def main():
     await init_db()
     await mt5_cloud.init(DB_NAME)
     await mt5_scalp.init(DB_NAME)
+    await shadow.init(
+        DB_NAME,
+        pip=PIP_SIZE,
+        max_min=SIGNAL_MAX_MIN,
+        cooldown_min=SIGNAL_COOLDOWN_MIN,
+        max_day=MAX_SIGNALS_PER_DAY,
+        max_sl_day=MAX_SL_PER_DAY,
+        be_arm=BE_ARM_PIPS,
+        be_pull=BE_PULLBACK_PIPS,
+        utc_offset=LOCAL_TZ.utcoffset(utc_now().replace(tzinfo=None)),
+    )
     await load_bars()
     await setup_commands()
     await setup_menu_button()
