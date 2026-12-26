@@ -2544,11 +2544,18 @@ async def history_rows_since(code: str, days: int) -> list[dict]:
     since = (local_now().date() - timedelta(days=days)).isoformat()
     async with aiosqlite.connect(DB_NAME) as db:
         db.row_factory = aiosqlite.Row
-        cur = await db.execute(
-            "SELECT * FROM cpi_events WHERE news_code = ? AND event_date >= ? ORDER BY event_date DESC LIMIT 500",
-            (code, since),
-        )
-        return [dict(r) for r in await cur.fetchall()]
+        sql = "SELECT * FROM cpi_events WHERE news_code = ? AND event_date >= ? ORDER BY event_date DESC LIMIT 500"
+        rows = await (await db.execute(sql, (code, since))).fetchall()
+        # Core CPI CPI bilan bir daqiqada chiqadi: narx harakati bir xil
+        if not rows and code == "CORE_CPI":
+            rows = await (await db.execute(sql, ("CPI", since))).fetchall()
+        return [dict(r) for r in rows]
+
+
+def history_codes(code: str) -> list[str]:
+    if code != "all":
+        return [code]
+    return [c for c, _ in NEWS_TYPES if c != "CORE_CPI"]
 
 
 def row_levels(r: dict) -> tuple[float, float]:
@@ -2597,6 +2604,13 @@ def _history_pages(groups: list[tuple[str, str, list[dict]]], period: str, gener
                 ],
             }
         )
+    every = [r for _, _, rows in groups for r in rows]
+    buys = sum(1 for r in every if r["direction"] == "▲")
+    since = min(r["event_date"] for r in every)
+    sum_rows.append({"kind": "section", "text": f"Jami {len(every)} ta yangilik ({since} dan beri)"})
+    sum_rows.append(
+        {"kind": "section", "text": f"BUY (narx ko‘tarildi): {buys} ta   ·   SELL (narx tushdi): {len(every) - buys} ta"}
+    )
     pages = [_table_figure(title, sub, sum_cols, sum_rows, footer, width=W, row_h=30, min_height=1169)]
 
     det_cols = [
@@ -2679,12 +2693,9 @@ async def pdf_cb(callback: CallbackQuery):
     if wait_s:
         await callback.message.answer(f"⏳ Iltimos, {wait_s} soniyadan keyin qayta urinib ko‘ring.")
         return
-    codes = [c for c, _ in NEWS_TYPES] if code == "all" else [code]
     groups = []
-    for c in codes:
+    for c in history_codes(code):
         rows = await history_rows_since(c, 365 * int(yrs))
-        if not rows:
-            rows = await get_events(c, years_back=None, limit=500)
         if rows:
             groups.append((c, plain_label(c), rows))
     if not groups:
@@ -2728,6 +2739,10 @@ async def compute_reaction(when: datetime) -> dict | None:
         db.row_factory = aiosqlite.Row
         cur = await db.execute("SELECT * FROM bars WHERE ts >= ? AND ts <= ? ORDER BY ts ASC", (a, b))
         bars = [dict(r) for r in await cur.fetchall()]
+    return reaction_of(bars, when)
+
+
+def reaction_of(bars: list[dict], when: datetime) -> dict | None:
     w = when.strftime(TS_FMT)
     before = [x for x in bars if x["ts"] <= w]
     after = [x for x in bars if x["ts"] > w]
@@ -2777,6 +2792,141 @@ async def record_reactions() -> int:
             await db.execute("UPDATE news_schedule SET recorded = ? WHERE id = ?", (state, sid))
             await db.commit()
     return saved
+
+
+# --------------------------------------------------------------------------
+# O'tgan yillar tarixi: rasmiy e'lon sanalari + o'sha daqiqalardagi haqiqiy narx
+# --------------------------------------------------------------------------
+FRED_API_KEY = os.getenv("FRED_API_KEY", "").strip()
+FRED_RELEASES = {"CPI": 10, "NFP": 50, "PPI": 46, "GDP": 53}
+FOMC_URL = "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"
+BACKFILL_YEARS = 5
+
+
+def _release_time(day: str, code: str) -> datetime:
+    hour, minute = (14, 0) if code == "FOMC" else (8, 30)
+    d = datetime.strptime(day, "%Y-%m-%d")
+    return d.replace(hour=hour, minute=minute, tzinfo=ZoneInfo("America/New_York")).astimezone(timezone.utc)
+
+
+async def release_times() -> list[tuple[str, datetime]]:
+    now = utc_now()
+    first = now - timedelta(days=365 * BACKFILL_YEARS)
+    out = []
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
+        try:
+            async with session.get(FOMC_URL) as r:
+                page = await r.text()
+            for d in sorted(set(re.findall(r"monetary(\d{8})a\.htm", page))):
+                out.append(("FOMC", _release_time(f"{d[:4]}-{d[4:6]}-{d[6:]}", "FOMC")))
+        except Exception:
+            log.exception("FOMC sanalari olinmadi")
+        for code, rid in FRED_RELEASES.items() if FRED_API_KEY else ():
+            params = {
+                "release_id": rid,
+                "api_key": FRED_API_KEY,
+                "file_type": "json",
+                "realtime_start": first.strftime("%Y-%m-%d"),
+                "realtime_end": "9999-12-31",
+                "limit": 10000,
+            }
+            try:
+                async with session.get("https://api.stlouisfed.org/fred/release/dates", params=params) as r:
+                    data = await r.json(content_type=None)
+                # Bir oyda bitta e'lon: qayta hisob-kitob sanalari tashlab yuboriladi
+                by_month = {d[:7]: d for d in sorted(x["date"] for x in data["release_dates"])}
+            except Exception as e:
+                log.warning("FRED %s sanalari olinmadi: %s", code, type(e).__name__)
+                continue
+            out += [(code, _release_time(d, code)) for d in by_month.values()]
+    done_before = now - timedelta(minutes=REACTION_MIN + 5)
+    return sorted([x for x in out if first <= x[1] <= done_before], key=lambda x: x[1], reverse=True)
+
+
+async def backfill_event(code: str, when: datetime) -> str:
+    """Bitta e'lon: 'ok', 'empty' (manbada narx yo'q) yoki 'retry' (limit/xato)."""
+    fmt = "%Y-%m-%d %H:%M:%S"
+    params = {
+        "symbol": PRICE_SYMBOL,
+        "interval": "1min",
+        "start_date": (when - timedelta(minutes=5)).strftime(fmt),
+        "end_date": (when + timedelta(minutes=REACTION_MIN + 2)).strftime(fmt),
+        "timezone": "UTC",
+        "apikey": TWELVEDATA_API_KEY,
+    }
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+            async with session.get("https://api.twelvedata.com/time_series", params=params) as r:
+                data = await r.json(content_type=None)
+    except Exception as e:
+        log.warning("Tarix so'rovi xato: %s", type(e).__name__)
+        return "retry"
+    if "values" not in data:
+        if data.get("code") in (400, 404) and "no data" in str(data.get("message", "")).lower():
+            return "empty"
+        log.warning("Tarix: Twelve Data javobi: %s", str(data.get("message", data))[:200])
+        return "retry"
+    result = reaction_of(parse_twelve(data, utc_now()), when)
+    if not result or result["move"] <= 0:
+        return "empty"
+    day = when.astimezone(LOCAL_TZ).date()
+    await add_event(
+        code, day.isoformat(), day.year, round(result["price"], 2), result["direction"],
+        round(result["move"], 1), round(result["otkat"], 1), "avto-tarix",
+    )
+    return "ok"
+
+
+async def backfill_once(pause: float = 10.0) -> dict:
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute("CREATE TABLE IF NOT EXISTS backfill_done (code TEXT, at TEXT, state TEXT, PRIMARY KEY (code, at))")
+        await db.commit()
+        done = set(await (await db.execute("SELECT code, at FROM backfill_done")).fetchall())
+    todo = [(c, w) for c, w in await release_times() if (c, w.strftime(TS_FMT)) not in done]
+    count, fails = {"ok": 0, "empty": 0}, 0
+    for code, when in todo:
+        if not backfill_day():
+            break
+        day = when.astimezone(LOCAL_TZ).date().isoformat()
+        async with aiosqlite.connect(DB_NAME) as db:
+            cur = await db.execute("SELECT 1 FROM cpi_events WHERE news_code = ? AND event_date = ?", (code, day))
+            if await cur.fetchone():
+                continue
+        state = await backfill_event(code, when)
+        if state == "retry":
+            fails += 1
+            if fails >= 3:
+                break
+        else:
+            fails = 0
+            count[state] += 1
+            async with aiosqlite.connect(DB_NAME) as db:
+                await db.execute("INSERT OR REPLACE INTO backfill_done VALUES (?, ?, ?)", (code, when.strftime(TS_FMT), state))
+                await db.commit()
+        await asyncio.sleep(pause)
+    if todo:
+        log.info("Tarix to'ldirish: %s ta navbatda edi, %s ta yozildi, %s tasida narx yo'q", len(todo), count["ok"], count["empty"])
+    return count
+
+
+def backfill_day() -> bool:
+    """Faqat bozor kun bo'yi yopiq kunlarda: ish kunlari narx limiti jonli signalga kerak."""
+    now = utc_now()
+    return now.weekday() >= 5 or not market_open(now.replace(hour=12))
+
+
+async def backfill_loop():
+    if not TWELVEDATA_API_KEY:
+        return
+    while True:
+        try:
+            if backfill_day():
+                count = await backfill_once()
+                if count["ok"]:
+                    await notify_admins(f"📊 Tarixga {count['ok']} ta haqiqiy yangilik yozuvi qo‘shildi.")
+        except Exception:
+            log.exception("Tarix to'ldirishda xato")
+        await asyncio.sleep(3 * 3600)
 
 
 async def engine_diagnosis() -> str:
@@ -3464,6 +3614,7 @@ nav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.6;st
 .ticker>.btn{margin:10px 12px 0;width:calc(100% - 24px)}
 body.term header{display:none}
 .chart{display:block;margin-top:6px;font-size:10px}
+#tvbox{overflow:hidden;height:64vh;min-height:380px;margin-top:8px}
 #chartwrap{position:relative;-webkit-user-select:none;user-select:none}
 #axis{position:absolute;top:0;bottom:0;right:0;touch-action:none;cursor:ns-resize;-webkit-touch-callout:none}
 #chartbox{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}#chartbox *{pointer-events:none}
@@ -3511,7 +3662,7 @@ if (tg) { try { tg.ready(); tg.expand(); if (tg.disableVerticalSwipes) { tg.disa
 var INIT = tg ? (tg.initData || "") : "";
 var view = document.getElementById("view");
 var NEWS = [["all","Hammasi"],["CPI","CPI"],["NFP","NFP"],["FOMC","FOMC"],["PPI","PPI"],["CORE_CPI","Core CPI"],["GDP","GDP"]];
-var st = {tf: "1", zoom:4, off:0, yz:1, yo:0, big:false, sig:0, autotf:false, tab:"robot", pane:"how", view:"", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, robot:null, stats:"today", acct:"", bot:0, edit:false, broker:"exness", form:{password:"", server:"", platform:"mt5", lot:"0.01"}, scalp:{login:"", password:"", server:"", lot:"0.01"}, err:null};
+var st = {tf: "1", zoom:4, off:0, yz:1, yo:0, big:false, sig:0, autotf:false, tab:"robot", mode:"tv", pane:"how", view:"", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, robot:null, stats:"today", acct:"", bot:0, edit:false, broker:"exness", form:{password:"", server:"", platform:"mt5", lot:"0.01"}, scalp:{login:"", password:"", server:"", lot:"0.01"}, err:null};
 
 function esc(s){ return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
 function toast(m){ if (tg && tg.showAlert) { tg.showAlert(m); } else { alert(m); } }
@@ -3821,8 +3972,38 @@ function howCard(n){
 
 function isOn(d, n){ return (n === 1 ? d.cloud : d.scalp).status === "on"; }
 
+function chartTabs(){
+  var h = '<div class="tfs">';
+  [["tv", "TradingView"], ["sig", "Signal grafigi"]].forEach(function(m){ h += '<button class="chip' + (st.mode === m[0] ? ' on' : '') + '" data-mode="' + m[0] + '">' + m[1] + '</button>'; });
+  return h + '</div>';
+}
+
+function mountTv(){
+  var box = document.getElementById("tvbox");
+  if (!box) { return; }
+  var sc = document.createElement("script");
+  sc.src = "https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js"; sc.async = true;
+  sc.innerHTML = JSON.stringify({autosize: true, symbol: "OANDA:XAUUSD", interval: "1", timezone: "__TZ__", theme: "dark", style: "1", locale: "en", allow_symbol_change: false, save_image: false, support_host: "https://www.tradingview.com"});
+  box.firstChild.appendChild(sc);
+}
+
+function tvLevels(d){
+  var g = d.chart, h = levels(d);
+  if (g) { h += '<div class="sigbox"><div class="r1"><b class="' + (g.side === "BUY" ? "up" : "dn") + '">' + esc(g.side) + ' ' + g.entry.toFixed(2) + '</b><span class="small">' + esc(g.status) + '</span></div><div class="mute small">#' + esc(g.id) + ' · ' + esc(g.time) + '</div></div>'; }
+  return h + '<div class="mute small" style="padding:6px 14px">Signal darajalari bot narxi bo‘yicha. TradingView narxidan biroz farq qilishi mumkin.</div>';
+}
+
+function robotHome(d){
+  var tv = st.mode === "tv", rest = (tv ? '<div class="ticker">' + tvLevels(d) + '</div>' : '') + robotList(d);
+  if (tv && document.getElementById("tvbox")) { document.getElementById("below").innerHTML = rest; return; }
+  view.innerHTML = chartTabs() + (tv
+    ? '<div id="tvbox"><div class="tradingview-widget-container" style="height:100%;width:100%"><div class="tradingview-widget-container__widget" style="height:100%;width:100%"></div></div></div><div class="small" style="line-height:26px;text-align:center"><a class="mute" href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView grafigi</a></div>'
+    : ticker(d)) + '<div id="below">' + rest + '</div>';
+  if (tv) { mountTv(); }
+}
+
 function robotList(d){
-  var h = ticker(d) + '<div class="duo">';
+  var h = '<div class="duo">';
   [1, 2].forEach(function(n){ h += '<div class="pic" data-bot="' + n + '">' + art(n, "p" + n) + '<b style="color:' + BOTS[n].c + '">' + BOTS[n].name + '</b></div>'; });
   h += '</div><div class="card"><div class="r1"><b>ROBOTLAR</b><span class="mute small">HOLAT</span></div><table class="bots" style="margin-top:8px">';
   [1, 2].forEach(function(n){ var b = BOTS[n];
@@ -3869,7 +4050,7 @@ function renderRobot(){
   var d = st.robot, n = st.bot, key = n + ":" + st.pane, h;
   view.className = st.view === key ? "" : "in"; st.view = key;
   document.body.classList.toggle("term", !n);
-  if (!n) { view.innerHTML = robotList(d); return; }
+  if (!n) { robotHome(d); return; }
   var b = BOTS[n];
   h = '<button class="back" data-bot="0">← ORQAGA</button><div class="big">' + art(n, "t" + n) + '</div><div class="card"><div class="r1"><b>' + b.name + '</b><span class="small ' + (isOn(d, n) ? "up" : "mute") + '">' + (isOn(d, n) ? "● ULANGAN" : "○ ULANMAGAN") + '</span></div><div class="mute small">' + b.sub + '</div></div><div class="seg">';
   (n === 1 ? [["how","Ishlashi"],["connect","Ulash"],["results","Natijalar"]] : [["how","Ishlashi"],["connect","Ulash"]]).forEach(function(p){
@@ -3919,7 +4100,7 @@ function renderHistory(){
   NEWS.forEach(function(n){ h += '<button class="chip' + (st.code === n[0] ? ' on' : '') + '" data-code="' + esc(n[0]) + '">' + esc(n[1]) + '</button>'; });
   h += '</div><div class="seg"><button class="chip' + (st.years === 1 ? ' on' : '') + '" data-years="1">1 yil</button><button class="chip' + (st.years === 5 ? ' on' : '') + '" data-years="5">5 yil</button></div>';
   if (!d.rows.length) {
-    h += '<div class="card"><b>Hozircha real yozuv yo‘q</b><p class="mute">Bot har bir muhim USD yangiligidan keyin narx harakatini (yurish va otkat, pip) avtomatik yozib boradi. Raqamlar to‘qib chiqarilmaydi: faqat haqiqiy yozuvlar ko‘rsatiladi.</p></div>';
+    h += '<div class="card"><b>Hozircha real yozuv yo‘q</b><p class="mute">Bot har bir muhim USD yangiligidan keyin narx harakatini (yurish va otkat, pip) avtomatik yozib boradi. O‘tgan yillar yozuvlari bozor yopiq kunlarda asta-sekin qo‘shiladi. Raqamlar to‘qib chiqarilmaydi: faqat haqiqiy yozuvlar ko‘rsatiladi.</p></div>';
     view.innerHTML = h; return;
   }
   var s = d.summary;
@@ -3935,7 +4116,9 @@ function renderHistory(){
     h += '<div class="card item"><div class="r1"><span>' + esc(r.date) + ' · <b>' + esc(r.label) + '</b></span><span class="' + (r.dir === "▲" ? "up" : "dn") + '">' + esc(r.dir) + ' ' + esc(r.move) + ' pip</span></div>'
       + '<div class="mute small">' + esc(r.price) + ' → ' + esc(r.peak) + ' → ' + esc(r.back) + ' · otkat ' + esc(r.otkat) + ' pip (' + esc(r.pct) + ')</div></div>';
   }
-  if (d.rows.length > 100) { h += '<div class="mute small" style="padding:6px 20px">Yana ' + esc(d.rows.length - 100) + ' ta yozuv PDF da.</div>'; }
+  if (s.n > 100) { h += '<div class="mute small" style="padding:6px 20px">Yana ' + esc(s.n - 100) + ' ta yozuv PDF da.</div>'; }
+  h += '<div class="card"><b>' + esc(st.years) + ' yil: jami ' + esc(s.n) + ' ta yangilik</b><div style="margin-top:8px"><span class="up">BUY (narx ko‘tarildi): ' + esc(s.up) + ' ta</span><br><span class="dn">SELL (narx tushdi): ' + esc(s.dn) + ' ta</span></div>'
+    + '<div class="mute small" style="margin-top:8px">Yozuvlar ' + esc(s.since) + ' dan beri. Bu yangilikdan keyingi haqiqiy narx yo‘nalishi, bot signallari emas.</div></div>';
   view.innerHTML = h;
 }
 
@@ -3967,12 +4150,13 @@ function render(){
 }
 
 document.addEventListener("click", function(e){
-  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry],[data-stats],[data-reg],[data-ea],[data-broker],[data-on],[data-off],[data-edit],[data-son],[data-soff],[data-bot],[data-pane],[data-tf],[data-sig],[data-live],[data-z]");
+  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry],[data-stats],[data-reg],[data-ea],[data-broker],[data-on],[data-off],[data-edit],[data-son],[data-soff],[data-bot],[data-pane],[data-tf],[data-sig],[data-live],[data-z],[data-mode]");
   if (!t) { return; }
   if (t.hasAttribute("data-tab")) { setTab(t.getAttribute("data-tab")); }
   else if (t.hasAttribute("data-bot")) { var to = parseInt(t.getAttribute("data-bot"), 10); st.pane = t.getAttribute("data-go") || (to && st.bot === 2 ? "connect" : "how"); st.bot = to; renderRobot(); window.scrollTo(0, 0); }
-  else if (t.hasAttribute("data-sig")) { st.sig = parseInt(t.getAttribute("data-sig"), 10); st.off = 0; st.yz = 1; st.yo = 0; st.autotf = true; st.bot = 0; st.robot = null; loading(); loadRobot(); window.scrollTo(0, 0); }
-  else if (t.hasAttribute("data-live")) { st.sig = 0; st.off = 0; st.yz = 1; st.yo = 0; st.autotf = true; loadRobot(); }
+  else if (t.hasAttribute("data-mode")) { st.mode = t.getAttribute("data-mode"); if (st.mode === "tv" && st.sig) { st.sig = 0; st.robot = null; loading(); loadRobot(); } else { view.innerHTML = ""; renderRobot(); } }
+  else if (t.hasAttribute("data-sig")) { st.mode = "sig"; st.sig = parseInt(t.getAttribute("data-sig"), 10); st.off = 0; st.yz = 1; st.yo = 0; st.autotf = true; st.bot = 0; st.robot = null; loading(); loadRobot(); window.scrollTo(0, 0); }
+  else if (t.hasAttribute("data-live")) { st.mode = "tv"; st.sig = 0; st.off = 0; st.yz = 1; st.yo = 0; st.autotf = true; loadRobot(); }
   else if (t.hasAttribute("data-z")) { var z = t.getAttribute("data-z"); if (z === "big") { st.big = !st.big; renderRobot(); } else { zoomBy(z === "in" ? 1.35 : 1 / 1.35); } }
   else if (t.hasAttribute("data-tf")) { st.off = 0; st.yz = 1; st.yo = 0; st.tf = t.getAttribute("data-tf"); renderRobot(); }
   else if (t.hasAttribute("data-pane")) { st.pane = t.getAttribute("data-pane"); renderRobot(); }
@@ -4024,7 +4208,7 @@ document.addEventListener("click", function(e){
 if (!INIT) {
   view.innerHTML = '<div class="card"><b>Telegram ichida oching</b><p class="mute">Bu sahifa faqat Telegram bot ichida ishlaydi. Botda 💎 Obuna tugmasini bosing.</p></div>';
 } else {
-  st.sig = parseInt(new URLSearchParams(window.location.search).get("signal"), 10) || 0; st.autotf = true;
+  st.sig = parseInt(new URLSearchParams(window.location.search).get("signal"), 10) || 0; st.autotf = true; if (st.sig) { st.mode = "sig"; }
   var want = new URLSearchParams(window.location.search).get("tab");
   setTab(want === "plans" || want === "history" || want === "profile" || want === "referral" ? want : "robot");
 }
@@ -4085,7 +4269,7 @@ async def _api_body(request) -> dict:
 
 
 async def miniapp_page(request):
-    return web.Response(text=MINIAPP_HTML, content_type="text/html", headers={"Cache-Control": "no-store"})
+    return web.Response(text=MINIAPP_HTML.replace("__TZ__", BOT_TZ_NAME), content_type="text/html", headers={"Cache-Control": "no-store"})
 
 
 async def api_plans(request):
@@ -4134,7 +4318,7 @@ async def api_subscribe(request):
 
 
 async def _history_payload(code: str, years: int) -> list[dict]:
-    codes = [c for c, _ in NEWS_TYPES] if code == "all" else [code]
+    codes = history_codes(code)
     out = []
     for c in codes:
         for r in await history_rows_since(c, 365 * years):
@@ -4156,7 +4340,7 @@ async def _history_payload(code: str, years: int) -> list[dict]:
                 }
             )
     out.sort(key=lambda x: x["date"], reverse=True)
-    return out[:300]
+    return out
 
 
 def _parse_hist_args(body: dict) -> tuple[str, int] | None:
@@ -4183,13 +4367,15 @@ async def api_history(request):
     am = sum(r["_move"] for r in rows) / n if n else 0.0
     ao = sum(r["_otkat"] for r in rows) / n if n else 0.0
     up = sum(1 for r in rows if r["dir"] == "▲")
+    since = rows[-1]["date"] if rows else ""
+    rows = rows[:300]
     for r in rows:
         del r["_move"], r["_otkat"]
     return _api_json(
         {
             "ok": True,
             "rows": rows,
-            "summary": {"n": n, "avg_move": f"{am:.0f}", "avg_otkat": f"{ao:.0f}", "up": up, "dn": n - up},
+            "summary": {"n": n, "avg_move": f"{am:.0f}", "avg_otkat": f"{ao:.0f}", "up": up, "dn": n - up, "since": since},
         }
     )
 
@@ -4376,10 +4562,8 @@ async def api_send_pdf(request):
     if wait_s:
         return _api_json({"ok": False, "error": f"{wait_s} soniyadan keyin qayta urinib ko‘ring"}, 429)
     groups = []
-    for c in ([k for k, _ in NEWS_TYPES] if code == "all" else [code]):
+    for c in history_codes(code):
         rows = await history_rows_since(c, 365 * years)
-        if not rows:
-            rows = await get_events(c, years_back=None, limit=500)
         if rows:
             groups.append((c, plain_label(c), rows))
     if not groups:
@@ -5598,6 +5782,7 @@ async def main():
     _spawn(daily_stats_loop())
     _spawn(news_loop())
     _spawn(price_poll_loop())
+    _spawn(backfill_loop())
     _spawn(cloud_loop())
     _spawn(scalp_loop())
     register_support_handlers(
