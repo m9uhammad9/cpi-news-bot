@@ -2801,6 +2801,12 @@ FRED_API_KEY = os.getenv("FRED_API_KEY", "").strip()
 FRED_RELEASES = {"CPI": 10, "NFP": 50, "PPI": 46, "GDP": 53}
 FOMC_URL = "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"
 BACKFILL_YEARS = 5
+FRED_CALENDAR_URL = "https://fred.stlouisfed.org/releases/calendar"
+
+
+def parse_calendar(page: str) -> list[str]:
+    found = re.findall(r"(?:Monday|Tuesday|Wednesday|Thursday|Friday) ([A-Z][a-z]+ \d{2}, \d{4})", page)
+    return [datetime.strptime(d, "%B %d, %Y").strftime("%Y-%m-%d") for d in found]
 
 
 def _release_time(day: str, code: str) -> datetime:
@@ -2817,27 +2823,35 @@ async def release_times() -> list[tuple[str, datetime]]:
         try:
             async with session.get(FOMC_URL) as r:
                 page = await r.text()
-            for d in sorted(set(re.findall(r"monetary(\d{8})a\.htm", page))):
+            for d in sorted(set(re.findall(r"monetary(\d{8})a1\.htm", page))):
                 out.append(("FOMC", _release_time(f"{d[:4]}-{d[4:6]}-{d[6:]}", "FOMC")))
         except Exception:
             log.exception("FOMC sanalari olinmadi")
-        for code, rid in FRED_RELEASES.items() if FRED_API_KEY else ():
-            params = {
-                "release_id": rid,
-                "api_key": FRED_API_KEY,
-                "file_type": "json",
-                "realtime_start": first.strftime("%Y-%m-%d"),
-                "realtime_end": "9999-12-31",
-                "limit": 10000,
-            }
+        for code, rid in FRED_RELEASES.items():
             try:
-                async with session.get("https://api.stlouisfed.org/fred/release/dates", params=params) as r:
-                    data = await r.json(content_type=None)
+                if FRED_API_KEY:
+                    params = {
+                        "release_id": rid,
+                        "api_key": FRED_API_KEY,
+                        "file_type": "json",
+                        "realtime_start": first.strftime("%Y-%m-%d"),
+                        "realtime_end": "9999-12-31",
+                        "limit": 10000,
+                    }
+                    async with session.get("https://api.stlouisfed.org/fred/release/dates", params=params) as r:
+                        days = [x["date"] for x in (await r.json(content_type=None))["release_dates"]]
+                else:
+                    # Kalitsiz ochiq taqvim: FRED uni faqat 2025-yildan beri ko'rsatadi
+                    params = {"rid": rid, "vs": first.strftime("%Y-%m-%d"), "ve": now.strftime("%Y-%m-%d")}
+                    async with session.get(FRED_CALENDAR_URL, params=params) as r:
+                        days = parse_calendar(await r.text())
                 # Bir oyda bitta e'lon: qayta hisob-kitob sanalari tashlab yuboriladi
-                by_month = {d[:7]: d for d in sorted(x["date"] for x in data["release_dates"])}
+                by_month = {d[:7]: d for d in sorted(days)}
             except Exception as e:
                 log.warning("FRED %s sanalari olinmadi: %s", code, type(e).__name__)
                 continue
+            if not by_month:
+                log.warning("FRED %s taqvimida sana topilmadi", code)
             out += [(code, _release_time(d, code)) for d in by_month.values()]
     done_before = now - timedelta(minutes=REACTION_MIN + 5)
     return sorted([x for x in out if first <= x[1] <= done_before], key=lambda x: x[1], reverse=True)
@@ -2880,6 +2894,8 @@ async def backfill_event(code: str, when: datetime) -> str:
 async def backfill_once(pause: float = 10.0) -> dict:
     async with aiosqlite.connect(DB_NAME) as db:
         await db.execute("CREATE TABLE IF NOT EXISTS backfill_done (code TEXT, at TEXT, state TEXT, PRIMARY KEY (code, at))")
+        # 2025-08-22 stavka qarori emas edi (Fed strategiya bayonoti)
+        await db.execute("DELETE FROM cpi_events WHERE news_code = 'FOMC' AND event_date = '2025-08-22' AND extra_info = 'avto-tarix'")
         await db.commit()
         done = set(await (await db.execute("SELECT code, at FROM backfill_done")).fetchall())
     todo = [(c, w) for c, w in await release_times() if (c, w.strftime(TS_FMT)) not in done]
