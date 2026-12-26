@@ -141,7 +141,7 @@ async def report() -> str:
     async with aiosqlite.connect(_cfg["db"]) as db:
         first = (await (await db.execute("SELECT MIN(day) FROM shadow_signals")).fetchone())[0]
         if not first:
-            return lines[0] + "\n\nHali signal yo‘q. Bozor ochiq va savdo soatlarida yig‘iladi."
+            return lines[0] + "\n\nHali signal yo‘q. Bozor ochiq va savdo soatlarida yig‘iladi." + await news_report()
         lines.append(f"Boshlangan: {first}")
         for name, (title, *_) in VARIANTS.items():
             rows = await (
@@ -156,4 +156,96 @@ async def report() -> str:
                 f"Natija: <b>{net:+.1f} pips</b> (0.01 lotda {net * 0.1:+.2f}$)"
             )
     lines.append("\nSpred 1.6 pips har bir savdodan ayirilgan. Bu simulyatsiya, broker hisobi emas.")
-    return "\n".join(lines)
+    return "\n".join(lines) + await news_report()
+
+
+# --- Yangilik roboti (faqat virtual sinov) -----------------------------------
+# E'londan oldingi narxdan ±NEWS_DIST pipda ikkita stop order; birinchi ishga tushgani qoladi.
+NEWS_CODES = ("CPI", "CORE_CPI", "NFP", "PPI", "GDP", "FOMC")
+NEWS_DIST, NEWS_SL, NEWS_TP = 10, 20, 200  # pips
+NEWS_TRIGGER_BARS, NEWS_HOLD_BARS = 5, 15  # daqiqa
+NEWS_COST_PIPS = 6  # spred + sirpanish
+
+
+def straddle(ref: float, bars: list[dict], pip: float):
+    """(tomon, kirish, holat, pips). Ishga tushmasa (None, None, 'NONE', 0)."""
+    up, dn = ref + NEWS_DIST * pip, ref - NEWS_DIST * pip
+    for i, b in enumerate(bars[:NEWS_TRIGGER_BARS]):
+        hit_up, hit_dn = b["h"] >= up, b["l"] <= dn
+        if hit_up and hit_dn:  # ikkala tomon bir daqiqada: eng yomon holat
+            return "BOTH", ref, "SL", -NEWS_SL - NEWS_COST_PIPS
+        if hit_up or hit_dn:
+            break
+    else:
+        return None, None, "NONE", 0.0
+    sg = 1 if hit_up else -1
+    side = "BUY" if hit_up else "SELL"
+    entry = max(up, b["o"]) if hit_up else min(dn, b["o"])
+    rest = bars[i + 1 : i + 1 + NEWS_HOLD_BARS]
+    for x in rest:
+        if sg * ((x["l"] if sg > 0 else x["h"]) - entry) / pip <= -NEWS_SL:
+            pips = min(-NEWS_SL, sg * (x["o"] - entry) / pip)
+            return side, entry, "SL", round(pips - NEWS_COST_PIPS, 1)
+        if sg * ((x["h"] if sg > 0 else x["l"]) - entry) / pip >= NEWS_TP:
+            return side, entry, "TP", NEWS_TP - NEWS_COST_PIPS
+    last = (rest[-1] if rest else b)["c"]
+    return side, entry, "EXP", round(sg * (last - entry) / pip - NEWS_COST_PIPS, 1)
+
+
+async def news_step(now: datetime) -> list[str]:
+    """Oynasi tugagan yangiliklarni hisoblaydi; admin uchun xabarlar qaytaradi."""
+    pip = _cfg["pip"]
+    window = NEWS_TRIGGER_BARS + NEWS_HOLD_BARS
+    messages = []
+    async with aiosqlite.connect(_cfg["db"]) as db:
+        db.row_factory = aiosqlite.Row
+        marks = ",".join("?" * len(NEWS_CODES))
+        events = await (
+            await db.execute(
+                f"SELECT code, when_utc FROM news_schedule WHERE code IN ({marks}) AND when_utc <= ? AND when_utc > ? "
+                "ORDER BY when_utc, code = 'CORE_CPI'",
+                (*NEWS_CODES, (now - timedelta(minutes=window + 1)).strftime(TS), (now - timedelta(hours=24)).strftime(TS)),
+            )
+        ).fetchall()
+        for code, when in [(e["code"], e["when_utc"]) for e in events]:
+            if await (
+                await db.execute("SELECT 1 FROM shadow_signals WHERE variant='news' AND created_at=?", (when,))
+            ).fetchone():
+                continue
+            end = (_parse(when) + timedelta(minutes=window)).strftime(TS)
+            before = await (
+                await db.execute("SELECT c FROM bars WHERE ts < ? AND ts >= ? ORDER BY ts DESC LIMIT 1",
+                                 (when, (_parse(when) - timedelta(minutes=3)).strftime(TS)))
+            ).fetchone()
+            after = [
+                dict(r)
+                for r in await (
+                    await db.execute("SELECT * FROM bars WHERE ts >= ? AND ts < ? ORDER BY ts", (when, end))
+                ).fetchall()
+            ]
+            if not before or len(after) < window - 3:
+                continue  # narx yetarli emas: to'qimaymiz
+            side, entry, status, pips = straddle(before["c"], after, pip)
+            await db.execute(
+                "INSERT INTO shadow_signals (variant, side, entry, sl, tp, created_at, day, status, pips, closed_at) "
+                "VALUES ('news',?,?,0,0,?,?,?,?,?)",
+                (side or "-", entry or before["c"], when, _day(when), status, pips, end),
+            )
+            await db.commit()
+            result = "order ishga tushmadi" if status == "NONE" else f"{status}, <b>{pips:+.1f} pips</b> ({pips * 0.1:+.2f}$)"
+            messages.append(f"📰 <b>Yangilik roboti (virtual)</b>\n{code}: {result}")
+    return messages
+
+
+async def news_report() -> str:
+    async with aiosqlite.connect(_cfg["db"]) as db:
+        rows = await (await db.execute("SELECT status, pips FROM shadow_signals WHERE variant='news'")).fetchall()
+    head = "\n\n📰 <b>Yangilik roboti (virtual)</b>\n"
+    if not rows:
+        return head + "Hali yangilik o‘tmadi."
+    traded = [r for r in rows if r[0] != "NONE"]
+    net = round(sum(r[1] for r in traded), 1)
+    return head + (
+        f"Yangiliklar: {len(rows)} · savdo: {len(traded)} · foydali: {sum(r[1] > 0 for r in traded)}\n"
+        f"Natija: <b>{net:+.1f} pips</b> (0.01 lotda {net * 0.1:+.2f}$)"
+    )

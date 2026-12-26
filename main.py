@@ -1834,6 +1834,9 @@ async def shadow_step(bar: dict, engine: bool):
     """Yashirin sinov: jonli signallardan mustaqil, xatosi ularga ta'sir qilmaydi."""
     try:
         await shadow.track(bar)
+        if engine:
+            for text in await shadow.news_step(utc_now().replace(tzinfo=None)):
+                await notify_admins(text)
         if engine and await can_enter():
             det = detect_signal(BARS)
             if det:
