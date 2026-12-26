@@ -2004,6 +2004,13 @@ async def cmd_kanal(message: Message):
             await send_safe_html(message, text)
 
 
+async def access_text() -> str:
+    rows = await channels.access_list(DB_NAME)
+    names = "\n".join(f"• {html.escape(r['label'])} (<code>{r['user_id']}</code>)" for r in rows) or "Hozircha hech kim."
+    return (f"🔐 <b>Kanal tekshirgichga ruxsati borlar</b>\n{names}\n\nBerish: <code>/ruxsat @nik</code> yoki <code>/ruxsat ID</code>\n"
+            "Olib tashlash: <code>/ruxsat ochir @nik</code>")
+
+
 @dp.message(Command("ruxsat"))
 async def cmd_ruxsat(message: Message):
     """Kanal tekshirgichga ruxsat: faqat admin beradi va tugma bilan tasdiqlaydi."""
@@ -2012,13 +2019,7 @@ async def cmd_ruxsat(message: Message):
         return
     args = (message.text or "").split()[1:]
     if not args:
-        rows = await channels.access_list(DB_NAME)
-        names = "\n".join(f"• {html.escape(r['label'])} (<code>{r['user_id']}</code>)" for r in rows) or "Hozircha hech kim."
-        await send_safe_html(
-            message,
-            f"🔐 <b>Kanal tekshirgichga ruxsati borlar</b>\n{names}\n\nBerish: <code>/ruxsat @nik</code> yoki <code>/ruxsat ID</code>\n"
-            "Olib tashlash: <code>/ruxsat ochir @nik</code>",
-        )
+        await send_safe_html(message, await access_text())
         return
     removing = args[0].lower() in ("ochir", "o‘chir", "o'chir") and len(args) > 1
     found = await channels.find_user(DB_NAME, args[1] if removing else args[0])
@@ -3649,6 +3650,8 @@ async def admin_menu_kb() -> InlineKeyboardMarkup:
             [InlineKeyboardButton(text=all_btn, callback_data="adm:toggle_all")],
             [InlineKeyboardButton(text=mode_btn, callback_data="adm:toggle_mode")],
             [InlineKeyboardButton(text=pw_btn, callback_data="adm:toggle_paywall")],
+            [InlineKeyboardButton(text="🔎 Kanal tekshirgich", callback_data="adm:channels")],
+            [InlineKeyboardButton(text="🔐 Tekshirgichga ruxsat", callback_data="adm:access")],
             [InlineKeyboardButton(text="🔄 Yangilash", callback_data="adm:refresh")],
         ]
     )
@@ -3667,6 +3670,12 @@ async def admin_menu_cb(callback: CallbackQuery):
         await callback.answer("Faqat admin.", show_alert=True)
         return
     action = callback.data.split(":", 1)[1]
+    if action in ("channels", "access"):
+        await callback.answer()
+        if callback.message:
+            text = await channels.report(DB_NAME) if action == "channels" else await access_text()
+            await send_safe_html(callback.message, text)
+        return
     if action == "toggle_all":
         new_val = "off" if await broadcast_all_on() else "on"
         await set_setting("broadcast_all", new_val)
@@ -5344,6 +5353,8 @@ PUBLIC_COMMANDS = [
 ]
 ADMIN_COMMANDS = PUBLIC_COMMANDS + [
     BotCommand(command="admin", description="Admin menyusi (barchaga signal va rejimlarni boshqarish)"),
+    BotCommand(command="kanal", description="Kanal tekshirgich"),
+    BotCommand(command="ruxsat", description="Kanal tekshirgichga ruxsat berish"),
     BotCommand(command="signal", description="Yangi gold signal yuborish"),
     BotCommand(command="open", description="Ochiq signallar va natija kiritish"),
     BotCommand(command="result", description="Signal natijasini kiritish"),
