@@ -17,7 +17,6 @@ TS = "%Y-%m-%d %H:%M:%S"
 PIP = 0.1
 COST_PIPS = 1.6
 EXPIRY = timedelta(hours=24)
-REPORT_EVERY = timedelta(days=30)
 
 GOLD = re.compile(r"xau|gold|oltin|олтин|золот|tilla", re.I)
 BUY = re.compile(r"\b(buy|long|купить|покупка|sotib ol\w*)\b", re.I)
@@ -83,6 +82,9 @@ async def init(db_path: str):
             "side TEXT, raw_entry REAL, raw_sl REAL, raw_tp REAL, entry REAL, sl REAL, tp REAL, "
             "status TEXT, pips REAL, start_side INTEGER, PRIMARY KEY (name, msg))"
         )
+        cols = [r[1] for r in await (await db.execute("PRAGMA table_info(watch_channels)")).fetchall()]
+        if "reported_week" not in cols:
+            await db.execute("ALTER TABLE watch_channels ADD COLUMN reported_week TEXT")
         await db.execute("CREATE TABLE IF NOT EXISTS channel_access (user_id INTEGER PRIMARY KEY, label TEXT, granted TEXT NOT NULL)")
         await db.execute("CREATE TABLE IF NOT EXISTS tg_names (user_id INTEGER PRIMARY KEY, username TEXT NOT NULL)")
         await db.commit()
@@ -152,7 +154,7 @@ async def add(db_path: str, name: str, now: datetime) -> str:
         return f"@{name} o‘qilmadi. Faqat ochiq kanallar ishlaydi (havolasi t.me/nom ko‘rinishida, postlari brauzerda ko‘rinadigan)."
     async with aiosqlite.connect(db_path) as db:
         ts = now.strftime(TS)
-        await db.execute("INSERT INTO watch_channels VALUES (?, ?, ?, ?)", (name, ts, ts, ts))
+        await db.execute("INSERT INTO watch_channels (name, added, reported, checked) VALUES (?, ?, ?, ?)", (name, ts, ts, ts))
         await db.commit()
     found = sum(1 for p in posts if parse_signal(p["text"]))
     return (f"✅ @{name} qo‘shildi. Hozirdan keyingi signallar kuzatiladi.\n"
@@ -261,14 +263,16 @@ async def track(db_path: str, bar: dict):
         await db.commit()
 
 
-async def report(db_path: str) -> str:
+async def report(db_path: str, days: int | None = None, now: datetime | None = None) -> str:
+    """days berilsa, faqat shu davrda chiqqan postlar hisoblanadi."""
+    since = (now - timedelta(days=days)).strftime(TS) if days else ""
     chans = await _rows(db_path, "SELECT * FROM watch_channels ORDER BY added")
     if not chans:
         return ("🔎 <b>Kanal tekshirgich</b> (yopiq bo‘lim)\n\nQo‘shish: <code>/kanal https://t.me/kanal_nomi</code>\n"
                 "O‘chirish: <code>/kanal ochir kanal_nomi</code>\nNatija: <code>/kanal</code>")
     stats = []
     for ch in chans:
-        p = await _rows(db_path, "SELECT * FROM watch_posts WHERE name = ?", (ch["name"],))
+        p = await _rows(db_path, "SELECT * FROM watch_posts WHERE name = ? AND posted >= ?", (ch["name"], since))
         sig = [r for r in p if r["side"]]
         n = {k: sum(r["status"] == k for r in sig) for k in ("TP", "SL", "EXP", "OPEN", "NEW", "WAIT", "MISSED", "BAD")}
         closed = [r for r in sig if r["pips"] is not None]
@@ -277,7 +281,8 @@ async def report(db_path: str) -> str:
         stats.append((net, ch, n, len(sig), len(closed), wins,
                       sum(r["deleted"] for r in p), sum(r["deleted"] for r in sig), sum(r["edited"] for r in sig)))
     stats.sort(key=lambda s: -s[0])
-    lines = ["🔎 <b>Kanal tekshirgich</b> (yopiq bo‘lim), natija bo‘yicha tartibda"]
+    period = {7: "1 haftalik", 30: "1 oylik"}.get(days, "barcha davr")
+    lines = [f"🔎 <b>Kanal tekshirgich</b> (yopiq bo‘lim), {period} natija"]
     for i, (net, ch, n, total, closed, wins, gone, gone_sig, edited) in enumerate(stats, 1):
         rate = f"{100 * wins / closed:.0f}%" if closed else "–"
         lines.append(
@@ -293,13 +298,15 @@ async def report(db_path: str) -> str:
     return "\n".join(lines)
 
 
-async def monthly(db_path: str, now: datetime) -> str | None:
-    """Har 30 kunda bir marta to'liq hisobot."""
-    due = await _rows(db_path, "SELECT name FROM watch_channels WHERE reported <= ?", ((now - REPORT_EVERY).strftime(TS),))
-    if not due:
-        return None
-    text = await report(db_path)
-    async with aiosqlite.connect(db_path) as db:
-        await db.execute("UPDATE watch_channels SET reported = ?", (now.strftime(TS),))
-        await db.commit()
-    return text
+async def due_reports(db_path: str, now: datetime) -> list[str]:
+    """Haftada bir marta haftalik, 30 kunda bir marta oylik hisobot."""
+    out = []
+    for days, col in ((7, "reported_week"), (30, "reported")):
+        limit = (now - timedelta(days=days)).strftime(TS)
+        if not await _rows(db_path, f"SELECT 1 FROM watch_channels WHERE COALESCE({col}, added) <= ?", (limit,)):
+            continue
+        out.append(await report(db_path, days, now))
+        async with aiosqlite.connect(db_path) as db:
+            await db.execute(f"UPDATE watch_channels SET {col} = ?", (now.strftime(TS),))
+            await db.commit()
+    return out

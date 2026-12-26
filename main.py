@@ -340,6 +340,7 @@ async def init_db():
             "CREATE TABLE IF NOT EXISTS bars (ts TEXT PRIMARY KEY, o REAL NOT NULL, h REAL NOT NULL, l REAL NOT NULL, c REAL NOT NULL)"
         )
         await db.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        await db.execute("CREATE TABLE IF NOT EXISTS robot_downloads (user_id INTEGER, platform TEXT, at TEXT)")
         await db.execute(
             "CREATE TABLE IF NOT EXISTS mt5_accounts (user_id INTEGER PRIMARY KEY, broker TEXT NOT NULL, account TEXT NOT NULL, "
             "robot_key TEXT NOT NULL UNIQUE, status TEXT NOT NULL, created_at TEXT NOT NULL)"
@@ -1982,8 +1983,9 @@ async def cmd_kanal(message: Message):
         await send_safe_html(message, "Bu bo‘lim yopiq.")
         return
     args = (message.text or "").split()[1:]
-    if not args:
-        await send_safe_html(message, await channels.report(DB_NAME))
+    period = {"hafta": 7, "oy": 30}.get(args[0].lower()) if args else None
+    if not args or period:
+        await send_safe_html(message, await channels.report(DB_NAME, period, utc_now().replace(tzinfo=None)))
         return
     removing = args[0].lower() in ("ochir", "o‘chir", "o'chir") and len(args) > 1
     if removing and not admin:
@@ -3638,6 +3640,53 @@ async def admin_menu_text() -> str:
     )
 
 
+async def users_stats_text() -> str:
+    """Admin uchun: nechta odam, qaysi tarifda, qaysi robotni olgan."""
+    now = utc_now()
+    async with aiosqlite.connect(DB_NAME) as db:
+        async def one(sql: str, args: tuple = ()) -> int:
+            return (await (await db.execute(sql, args)).fetchone())[0] or 0
+
+        async def pairs(sql: str, args: tuple = ()) -> dict:
+            return {r[0]: r[1] for r in await (await db.execute(sql, args)).fetchall()}
+
+        admins = tuple(ADMIN_IDS) or (0,)
+        no_admin = f"user_id NOT IN ({','.join('?' * len(admins))})"
+        total = await one(f"SELECT COUNT(*) FROM users WHERE {no_admin}", admins)
+        active = await one(f"SELECT COUNT(*) FROM users WHERE subscribed = 1 AND {no_admin}", admins)
+        blocked = await one(f"SELECT COUNT(*) FROM users WHERE blocked = 1 AND {no_admin}", admins)
+        today = await one(f"SELECT COUNT(*) FROM users WHERE created_at >= ? AND {no_admin}",
+                          (now.strftime("%Y-%m-%d"), *admins))
+        week = await one(f"SELECT COUNT(*) FROM users WHERE created_at >= ? AND {no_admin}",
+                         ((now - timedelta(days=7)).strftime("%Y-%m-%d %H:%M"), *admins))
+        plans = await pairs(f"SELECT plan, COUNT(*) FROM subscriptions WHERE expires_at > ? AND {no_admin} GROUP BY plan",
+                            (now.strftime(TS_FMT), *admins))
+        expired = await one(f"SELECT COUNT(*) FROM subscriptions WHERE expires_at <= ? AND {no_admin}",
+                            (now.strftime(TS_FMT), *admins))
+        pc = await pairs(f"SELECT broker, COUNT(*) FROM mt5_accounts WHERE status = 'approved' AND {no_admin} GROUP BY broker", admins)
+        pc_wait = await one(f"SELECT COUNT(*) FROM mt5_accounts WHERE status = 'pending' AND {no_admin}", admins)
+        files = await pairs(f"SELECT platform, COUNT(DISTINCT user_id) FROM robot_downloads WHERE {no_admin} GROUP BY platform", admins)
+        cloud = await one(f"SELECT COUNT(*) FROM mt5_cloud WHERE status = 'on' AND {no_admin}", admins)
+        scalp = await one(f"SELECT COUNT(*) FROM mt5_scalp WHERE status = 'on' AND {no_admin}", admins)
+
+    paid = sum(plans.values())
+    tariffs = "\n".join(f"{PLAN_ICON[n]} {PLANS[n][0]}: <b>{plans.get(n, 0)}</b>" for n in PLANS)
+    brokers = ", ".join(f"{html.escape(str(k))} {v}" for k, v in pc.items())
+    return (
+        "📊 <b>Foydalanuvchilar statistikasi</b> (adminlarsiz)\n\n"
+        f"Botga qo‘shilgan: <b>{total}</b> (bugun {today}, 7 kunda {week})\n"
+        f"Signal yoqilgan: <b>{active}</b> · botni bloklagan: <b>{blocked}</b>\n\n"
+        f"<b>Tariflar (faol)</b>\n{tariffs}\nJami pulli: <b>{paid}</b> · tarifsiz: <b>{max(total - paid, 0)}</b> · "
+        f"muddati tugagan: <b>{expired}</b>\n\n"
+        "<b>Robotlar</b>\n"
+        f"🤖 AURUM kompyuter roboti, tasdiqlangan hisob: <b>{sum(pc.values())}</b>"
+        + (f" ({brokers})" if brokers else "") + f" · kutilayotgan: {pc_wait}\n"
+        f"📥 Fayl yuklab olgan: MT5 <b>{files.get('mt5', 0)}</b>, MT4 <b>{files.get('mt4', 0)}</b> (bugundan sanaladi)\n"
+        f"📱 AURUM telefondan ulangan: <b>{cloud}</b>\n"
+        f"⚡ VOLT ulangan: <b>{scalp}</b>"
+    )
+
+
 async def admin_menu_kb() -> InlineKeyboardMarkup:
     all_on = await broadcast_all_on()
     mode = await signal_mode()
@@ -3650,7 +3699,11 @@ async def admin_menu_kb() -> InlineKeyboardMarkup:
             [InlineKeyboardButton(text=all_btn, callback_data="adm:toggle_all")],
             [InlineKeyboardButton(text=mode_btn, callback_data="adm:toggle_mode")],
             [InlineKeyboardButton(text=pw_btn, callback_data="adm:toggle_paywall")],
-            [InlineKeyboardButton(text="🔎 Kanal tekshirgich", callback_data="adm:channels")],
+            [InlineKeyboardButton(text="📊 Foydalanuvchilar statistikasi", callback_data="adm:users")],
+            [
+                InlineKeyboardButton(text="🔎 Kanallar: 1 hafta", callback_data="adm:ch7"),
+                InlineKeyboardButton(text="🔎 Kanallar: 1 oy", callback_data="adm:ch30"),
+            ],
             [InlineKeyboardButton(text="🔐 Tekshirgichga ruxsat", callback_data="adm:access")],
             [InlineKeyboardButton(text="🔄 Yangilash", callback_data="adm:refresh")],
         ]
@@ -3658,6 +3711,7 @@ async def admin_menu_kb() -> InlineKeyboardMarkup:
 
 
 @dp.message(Command("admin"))
+@dp.message(F.text == "🛠 Admin menyu")
 async def cmd_admin(message: Message):
     if not await _admin_only(message):
         return
@@ -3670,10 +3724,15 @@ async def admin_menu_cb(callback: CallbackQuery):
         await callback.answer("Faqat admin.", show_alert=True)
         return
     action = callback.data.split(":", 1)[1]
-    if action in ("channels", "access"):
+    if action in ("users", "ch7", "ch30", "access"):
         await callback.answer()
         if callback.message:
-            text = await channels.report(DB_NAME) if action == "channels" else await access_text()
+            if action == "users":
+                text = await users_stats_text()
+            elif action == "access":
+                text = await access_text()
+            else:
+                text = await channels.report(DB_NAME, int(action[2:]), utc_now().replace(tzinfo=None))
             await send_safe_html(callback.message, text)
         return
     if action == "toggle_all":
@@ -4975,8 +5034,7 @@ async def channel_loop():
         try:
             now = utc_now().replace(tzinfo=None)
             await channels.poll(DB_NAME, now)
-            text = await channels.monthly(DB_NAME, now)
-            if text:
+            for text in await channels.due_reports(DB_NAME, now):
                 await notify_admins(text)
         except Exception:
             log.exception("Kanal sikli xatosi")
@@ -5176,6 +5234,10 @@ async def api_mt5_file(request):
     except Exception:
         log.exception("Robot fayli yuborilmadi")
         return _api_json({"ok": False, "error": "Faylni yuborib bo‘lmadi"}, 500)
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute("INSERT INTO robot_downloads VALUES (?, ?, ?)",
+                         (uid, "mt4" if ext == "mq4" else "mt5", utc_now().strftime(TS_FMT)))
+        await db.commit()
     return _api_json({"ok": True})
 
 
@@ -5232,6 +5294,18 @@ main_menu = ReplyKeyboardMarkup(
     resize_keyboard=True,
     input_field_placeholder="Bo‘limni tanlang yoki savol yozing",
 )
+
+
+ADMIN_LABEL = "🛠 Admin menyu"
+admin_main_menu = ReplyKeyboardMarkup(
+    keyboard=main_menu.keyboard[:-1] + [[KeyboardButton(text=REF_LABEL), KeyboardButton(text=ADMIN_LABEL)]],
+    resize_keyboard=True,
+    input_field_placeholder="Bo‘limni tanlang yoki savol yozing",
+)
+
+
+def menu_for(message: Message) -> ReplyKeyboardMarkup:
+    return admin_main_menu if message.from_user and message.from_user.id in ADMIN_IDS else main_menu
 
 
 NEWS_HELP = {
@@ -5405,18 +5479,18 @@ async def cmd_start(message: Message):
             raw_id = payload[4:]
             if raw_id.isdigit():
                 await register_referral(uid, int(raw_id))
-    await send_safe_html(message, START_TEXT, reply_markup=main_menu)
+    await send_safe_html(message, START_TEXT, reply_markup=menu_for(message))
 
 
 @dp.message(Command("menu"))
 async def cmd_menu(message: Message):
-    await send_safe_html(message, "Asosiy menyu 👇", reply_markup=main_menu)
+    await send_safe_html(message, "Asosiy menyu 👇", reply_markup=menu_for(message))
 
 
 @dp.message(Command("help"))
 @dp.message(F.text == HELP_LABEL)
 async def cmd_help(message: Message):
-    await send_safe_html(message, HELP_TEXT, reply_markup=main_menu)
+    await send_safe_html(message, HELP_TEXT, reply_markup=menu_for(message))
 
 
 @dp.message(Command("stop"))
@@ -5468,7 +5542,7 @@ async def cmd_broadcast(message: Message):
 @dp.message(F.text.in_([label for _, label in NEWS_TYPES]))
 async def legacy_news_button(message: Message):
     code = {label: c for c, label in NEWS_TYPES}[message.text]
-    await message.answer("Menyu yangilandi 👇", reply_markup=main_menu)
+    await message.answer("Menyu yangilandi 👇", reply_markup=menu_for(message))
     await send_safe_html(message, news_card_text(code), reply_markup=news_card_kb(code))
 
 
@@ -5529,7 +5603,7 @@ async def send_history(callback: CallbackQuery):
 @dp.message(F.text.in_([NEWS_LABEL, *OLD_NEWS_LABELS]))
 async def news_menu(message: Message):
     if message.text in OLD_NEWS_LABELS:
-        await message.answer("Menyu yangilandi 👇", reply_markup=main_menu)
+        await message.answer("Menyu yangilandi 👇", reply_markup=menu_for(message))
     await send_safe_html(message, CAL_MENU_TEXT, reply_markup=cal_menu_kb())
 
 
@@ -5543,7 +5617,7 @@ LEGACY_LABELS = {
 
 @dp.message(F.text.in_(list(LEGACY_LABELS)))
 async def legacy_other_menu(message: Message):
-    await message.answer("Menyu yangilandi 👇", reply_markup=main_menu)
+    await message.answer("Menyu yangilandi 👇", reply_markup=menu_for(message))
     kind = LEGACY_LABELS[message.text]
     if kind == "cal":
         await send_safe_html(message, CAL_MENU_TEXT, reply_markup=cal_menu_kb())
@@ -5557,7 +5631,7 @@ async def legacy_other_menu(message: Message):
 
 @dp.message(F.text == FORECAST_LABEL)
 async def legacy_forecast_button(message: Message):
-    await message.answer("Menyu yangilandi 👇", reply_markup=main_menu)
+    await message.answer("Menyu yangilandi 👇", reply_markup=menu_for(message))
     await send_safe_html(message, NEWS_LIST_TEXT, reply_markup=news_list_kb())
 
 
