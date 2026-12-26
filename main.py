@@ -37,6 +37,7 @@ from google import genai
 from google.genai import types
 import mt5_cloud
 import mt5_scalp
+import news_demo
 import shadow
 from support_handlers import is_support_waiting, register_support_handlers
 
@@ -4861,11 +4862,22 @@ async def cloud_notify(uid: int, text: str):
         log.warning("Robot xabari yuborilmadi: %s", uid)
 
 
+async def demo_notify(uid: int, text: str):
+    try:
+        await bot.send_message(uid, text, parse_mode="HTML")
+    except Exception:
+        log.warning("Robot xabari yuborilmadi: %s", uid)
+
+
 async def cloud_loop():
     while True:
         await asyncio.sleep(3)
         if not mt5_cloud.enabled():
             continue
+        try:
+            await news_demo.tick(DB_NAME, ADMIN_IDS, utc_now().replace(tzinfo=None), demo_notify)
+        except Exception:
+            log.exception("Yangilik demo xatosi")
         try:
             # ochiq/kuzatilayotgan signallar va yaqinda yopilgan (EXP/CANCEL) signallar
             recent = (utc_now() - timedelta(minutes=10)).strftime(TS_FMT)
@@ -5837,6 +5849,7 @@ async def main():
     await init_db()
     await mt5_cloud.init(DB_NAME)
     await mt5_scalp.init(DB_NAME)
+    await news_demo.init(DB_NAME)
     await shadow.init(
         DB_NAME,
         pip=PIP_SIZE,
