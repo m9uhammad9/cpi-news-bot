@@ -22,6 +22,7 @@ MAX_AGE = 90  # signal bundan eski bo‘lsa ochilmaydi (soniya)
 MAX_MOVE = 1.0  # narx kirishdan bundan uzoqlashgan bo‘lsa ochilmaydi ($)
 MAX_SPREAD = 0.60
 MAX_LOT = 1.0
+MAX_DAY_LOSS = 0.05  # kun boshidagi mablag‘ning shu qismi yo‘qotilsa, ertagacha yangi savdo ochilmaydi
 DONE = ("TRADE_RETCODE_DONE", "TRADE_RETCODE_PLACED", "ERR_NO_ERROR")
 
 
@@ -43,6 +44,10 @@ async def init(db_path: str):
             "CREATE TABLE IF NOT EXISTS mt5_trades (user_id INTEGER, signal_id INTEGER, kind TEXT, position_id TEXT, "
             "PRIMARY KEY (user_id, signal_id, kind))"
         )
+        have = {r[1] for r in await (await db.execute("PRAGMA table_info(mt5_cloud)")).fetchall()}
+        for col, kind in (("day", "TEXT"), ("day_start", "REAL"), ("stopped", "TEXT")):
+            if col not in have:
+                await db.execute(f"ALTER TABLE mt5_cloud ADD COLUMN {col} {kind}")
         # Qayta ishga tushganda yarim qolgan ulanishlar
         await db.execute(
             "UPDATE mt5_cloud SET status = 'error', error = 'Ulanish uzilib qoldi, qayta urinib ko‘ring' "
@@ -179,7 +184,27 @@ async def sync_user(session, db_path: str, row: dict, signals: list[dict], price
             return None
         return quote
 
+    async def day_loss_ok() -> bool:
+        day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        if row.get("stopped") == day:
+            return False
+        st, info = await _request(session, "GET", f"{base}/account-information")
+        if st != 200 or not (info or {}).get("equity"):
+            return False  # mablag‘ noma’lum bo‘lsa savdo ochilmaydi
+        if row.get("day") != day or not row.get("day_start"):
+            row.update(day=day, day_start=info["equity"])
+            await _execute(db_path, "UPDATE mt5_cloud SET day = ?, day_start = ? WHERE user_id = ?",
+                           (day, info["equity"], uid))
+        if info["equity"] > row["day_start"] * (1 - MAX_DAY_LOSS):
+            return True
+        row["stopped"] = day
+        await _execute(db_path, "UPDATE mt5_cloud SET stopped = ? WHERE user_id = ?", (day, uid))
+        await notify(uid, f"🛑 Robot bugun yangi savdo ochmaydi: mablag‘ {MAX_DAY_LOSS:.0%} kamaydi.")
+        return False
+
     async def open_order(sig: dict, kind: str, sl: float, tp: float):
+        if not await day_loss_ok():
+            return
         # avval yozib qo‘yiladi: javob yo‘qolsa ham savdo ikki marta ochilmaydi
         if not await _execute(db_path, "INSERT OR IGNORE INTO mt5_trades (user_id, signal_id, kind) VALUES (?, ?, ?)",
                               (uid, sig["id"], kind)):
