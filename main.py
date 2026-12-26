@@ -1976,6 +1976,35 @@ async def news_loop():
 
 
 # Admin buyruqlari
+async def add_channels(message: Message, links: list[str]):
+    """Havolalarni kuzatuvga qo'shadi va har biriga aniq javob beradi."""
+    await send_safe_html(message, "⏳ Havola qabul qilindi, kanalni o‘qiyapman...")
+    for raw in links[:10]:
+        name = channels.channel_name(raw)
+        if not name:
+            text = f"{html.escape(raw)}: bu ochiq kanal havolasi emas. Yopiq (t.me/+...) kanallar o‘qilmaydi."
+        else:
+            try:
+                text = await channels.add(DB_NAME, name, utc_now().replace(tzinfo=None))
+            except Exception:
+                log.exception("Kanal qo‘shilmadi")
+                text = f"@{name}: o‘qib bo‘lmadi, keyinroq urinib ko‘ring."
+        await send_safe_html(message, text)
+
+
+async def channel_links_filter(message: Message) -> bool:
+    """Faqat t.me havolalaridan iborat xabar, admin yoki ruxsati bor odamdan."""
+    words = (message.text or "").split()
+    if not words or not all(re.match(r"(?i)(https?://)?(t|telegram)\.me/", w) for w in words):
+        return False
+    return is_admin(message) or bool(message.from_user and await channels.allowed(DB_NAME, message.from_user.id))
+
+
+@dp.message(channel_links_filter)
+async def channel_links(message: Message):
+    await add_channels(message, message.text.split())
+
+
 @dp.message(Command("kanal"))
 async def cmd_kanal(message: Message):
     admin = is_admin(message)
@@ -1991,19 +2020,12 @@ async def cmd_kanal(message: Message):
     if removing and not admin:
         await send_safe_html(message, "Kanalni faqat admin o‘chira oladi.")
         return
-    for raw in args[1 if removing else 0:][:10]:
+    if not removing:
+        await add_channels(message, args)
+        return
+    for raw in args[1:11]:
         name = channels.channel_name(raw)
-        if not name:
-            await send_safe_html(message, f"{html.escape(raw)}: bu ochiq kanal havolasi emas. Yopiq (t.me/+...) kanallar o‘qilmaydi.")
-        elif removing:
-            await send_safe_html(message, await channels.remove(DB_NAME, name))
-        else:
-            try:
-                text = await channels.add(DB_NAME, name, utc_now().replace(tzinfo=None))
-            except Exception:
-                log.exception("Kanal qo‘shilmadi")
-                text = f"@{name}: o‘qib bo‘lmadi, keyinroq urinib ko‘ring."
-            await send_safe_html(message, text)
+        await send_safe_html(message, await channels.remove(DB_NAME, name) if name else f"{html.escape(raw)}: tushunmadim.")
 
 
 async def access_text() -> str:

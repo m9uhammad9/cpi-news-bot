@@ -157,7 +157,7 @@ async def add(db_path: str, name: str, now: datetime) -> str:
         await db.execute("INSERT INTO watch_channels (name, added, reported, checked) VALUES (?, ?, ?, ?)", (name, ts, ts, ts))
         await db.commit()
     found = sum(1 for p in posts if parse_signal(p["text"]))
-    return (f"✅ @{name} qo‘shildi. Hozirdan keyingi signallar kuzatiladi.\n"
+    return (f"✅ @{name} qo‘shildi. Tekshirishni boshladim: hozirdan keyingi signallar kuzatiladi, natija /kanal da.\n"
             f"Sahifadagi oxirgi {len(posts)} ta postdan {found} tasi signal sifatida o‘qildi."
             + ("" if found else "\n⚠️ Bu kanal signallari formatini o‘qiy olmayotgan bo‘lishim mumkin. Bitta signal namunasini menga ko‘rsating."))
 
@@ -268,7 +268,7 @@ async def report(db_path: str, days: int | None = None, now: datetime | None = N
     since = (now - timedelta(days=days)).strftime(TS) if days else ""
     chans = await _rows(db_path, "SELECT * FROM watch_channels ORDER BY added")
     if not chans:
-        return ("🔎 <b>Kanal tekshirgich</b> (yopiq bo‘lim)\n\nQo‘shish: <code>/kanal https://t.me/kanal_nomi</code>\n"
+        return ("🔎 <b>Kanal tekshirgich</b> (yopiq bo‘lim)\n\nQo‘shish: kanal havolasini shu yerga yuboring (https://t.me/kanal_nomi)\n"
                 "O‘chirish: <code>/kanal ochir kanal_nomi</code>\nNatija: <code>/kanal</code>")
     stats = []
     for ch in chans:
