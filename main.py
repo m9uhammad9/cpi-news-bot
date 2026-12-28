@@ -8,6 +8,7 @@ import logging
 import os
 import secrets
 import re
+import tempfile
 import time
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -21,6 +22,7 @@ from aiogram.exceptions import TelegramForbiddenError, TelegramNetworkError, Tel
 from aiogram.filters import Command, CommandStart
 from aiogram.types import (
     BufferedInputFile,
+    FSInputFile,
     BotCommand,
     BotCommandScopeChat,
     CallbackQuery,
@@ -38,6 +40,7 @@ from google.genai import types
 import mt5_cloud
 import mt5_scalp
 import channels
+import smc_clip
 import news_demo
 import shadow
 from support_handlers import is_support_waiting, register_support_handlers
@@ -5063,6 +5066,87 @@ async def channel_loop():
             log.exception("Kanal sikli xatosi")
 
 
+CLIP_BARS = 90  # klipdagi M1 shamlar soni
+
+
+async def clip_candles(start: datetime | None = None) -> list[tuple]:
+    """start dan beri (yoki oxirgi CLIP_BARS ta) M1 shamlar, eskisidan yangisiga."""
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute(
+            "SELECT o, h, l, c, ts FROM bars WHERE ts >= ? ORDER BY ts DESC LIMIT ?",
+            (start.strftime(TS_FMT) if start else "", 240 if start else CLIP_BARS),
+        )
+        return [tuple(r) for r in reversed(await cur.fetchall())]
+
+
+async def send_clip(uid: int, candles: list[tuple], marks: dict, caption: str):
+    """Videoni alohida oqimda yasab yuboradi (bot to‘xtab qolmasligi uchun)."""
+    import chart_clip
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "cpi_clip.mp4")
+        await asyncio.to_thread(chart_clip.render, candles, marks, path)
+        await bot.send_video(uid, FSInputFile(path), caption=caption, width=1080, height=1920)
+
+
+async def cpi_clip_step(now: datetime) -> bool:
+    """CPI dan 2 soat ichida sxema topilsa, adminlarga bir marta klip yuboradi."""
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute(
+            "SELECT when_utc FROM news_schedule WHERE code = 'CPI' AND when_utc <= ? AND when_utc >= ? "
+            "ORDER BY when_utc DESC LIMIT 1",
+            (now.strftime(TS_FMT), (now - timedelta(hours=2)).strftime(TS_FMT)),
+        )
+        row = await cur.fetchone()
+    if not row or await get_setting("cpi_clip_sent") == row[0]:
+        return False
+    release = _parse_ts(row[0])
+    rows = await clip_candles(release - timedelta(minutes=60))
+    candles = [r[:4] for r in rows]
+    marks = smc_clip.detect(candles)
+    # kirish e'londan keyin bo'lishi shart
+    if not marks or rows[marks["entry_i"]][4] < row[0]:
+        return False
+    await set_setting("cpi_clip_sent", row[0])  # xato bo'lsa ham qayta-qayta yubormaydi
+    caption = (f"CPI tahlili (faqat adminga)\nSELL {marks['entry']:.2f} · SL {marks['sl']:.2f} · TP {marks['tp']:.2f}\n"
+               "Tarixiy sinovda bu sxema foyda bermagan. Signal emas.")
+    for uid in ADMIN_IDS:
+        try:
+            await send_clip(uid, candles, marks, caption)
+        except Exception:
+            log.exception("CPI klipi yuborilmadi")
+    return True
+
+
+async def clip_loop():
+    while True:
+        await asyncio.sleep(60)
+        try:
+            await cpi_clip_step(utc_now())
+        except Exception:
+            log.exception("CPI klip sikli xatosi")
+
+
+@dp.message(Command("klip"))
+async def cmd_klip(message: Message):
+    """Admin: oxirgi shamlarda sxema bo‘lsa, klipini yasaydi."""
+    if not is_admin(message):
+        await send_safe_html(message, "Bu buyruq faqat admin uchun.")
+        return
+    candles = [r[:4] for r in await clip_candles()]
+    marks = smc_clip.detect(candles)
+    if not marks:
+        await send_safe_html(message, f"Oxirgi {len(candles)} ta shamda SELL sxemasi topilmadi.")
+        return
+    await send_safe_html(message, "⏳ Video yasalyapti, 1–2 daqiqa...")
+    try:
+        await send_clip(message.from_user.id, candles, marks,
+                        f"SELL {marks['entry']:.2f} · SL {marks['sl']:.2f} · TP {marks['tp']:.2f}\nSignal emas.")
+    except Exception:
+        log.exception("Klip yasalmadi")
+        await send_safe_html(message, "Video yasab bo‘lmadi.")
+
+
 async def cloud_loop():
     while True:
         await asyncio.sleep(3)
@@ -5452,6 +5536,7 @@ ADMIN_COMMANDS = PUBLIC_COMMANDS + [
     BotCommand(command="admin", description="Admin menyusi (barchaga signal va rejimlarni boshqarish)"),
     BotCommand(command="kanal", description="Kanal tekshirgich"),
     BotCommand(command="ruxsat", description="Kanal tekshirgichga ruxsat berish"),
+    BotCommand(command="klip", description="Tahlil videosi (CPI sxemasi)"),
     BotCommand(command="signal", description="Yangi gold signal yuborish"),
     BotCommand(command="open", description="Ochiq signallar va natija kiritish"),
     BotCommand(command="result", description="Signal natijasini kiritish"),
@@ -6087,6 +6172,7 @@ async def main():
     _spawn(backfill_loop())
     _spawn(cloud_loop())
     _spawn(channel_loop())
+    _spawn(clip_loop())
     _spawn(scalp_loop())
     register_support_handlers(
         dp=dp,
