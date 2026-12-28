@@ -60,9 +60,18 @@ def analyze(c: list[dict]) -> dict | None:
             filled = any((x["l"] <= lo) if sg > 0 else (x["h"] >= hi) for x in c[i + 2:])
             if not filled:
                 gaps.append((i, lo, hi, sg))
+    # kirish/chiqish zonalari: hali buzilmagan tub va cho'qqilar hamda FVG
+    low_z = [(c[i]["l"], c[i]["l"] + 0.5 * atr) for i in lows if all(x["c"] >= c[i]["l"] for x in c[i + 1:])]
+    high_z = [(c[i]["h"] - 0.5 * atr, c[i]["h"]) for i in highs if all(x["c"] <= c[i]["h"] for x in c[i + 1:])]
+    low_z += [(lo, hi) for _, lo, hi, sg in gaps if sg > 0]
+    high_z += [(lo, hi) for _, lo, hi, sg in gaps if sg < 0]
+    demand = max((z for z in low_z if z[0] <= price), key=lambda z: z[1], default=None)
+    supply = min((z for z in high_z if z[1] >= price and (not demand or z[0] > demand[1])),
+                 key=lambda z: z[0], default=None)
     gaps = sorted(gaps, key=lambda g: abs((g[1] + g[2]) / 2 - price))[:2]
     return {"price": price, "trend": trend, "break": brk, "res": res, "sup": sup,
-            "eqh": equal(highs, "h"), "eql": equal(lows, "l"), "fvg": gaps}
+            "eqh": equal(highs, "h"), "eql": equal(lows, "l"), "fvg": gaps,
+            "demand": demand, "supply": supply}
 
 
 def text(a: dict, when: str, stale: bool) -> str:
@@ -83,6 +92,13 @@ def text(a: dict, when: str, stale: bool) -> str:
         out.append(f"Teng tublar (EQL): {a['eql'][2]:.2f}")
     for _, lo, hi, sg in a["fvg"]:
         out.append(f"{'Pastdan tayanch' if sg > 0 else 'Tepadan qarshilik'} bo‘shlig‘i (FVG): {lo:.2f}–{hi:.2f}")
+    out.append("")
+    if a["demand"]:
+        out.append(f"🟢 BUY kirish / SELL chiqish zonasi: <b>{a['demand'][0]:.2f}–{a['demand'][1]:.2f}</b>")
+    if a["supply"]:
+        out.append(f"🔴 SELL kirish / BUY chiqish zonasi: <b>{a['supply'][0]:.2f}–{a['supply'][1]:.2f}</b>")
+    if not a["demand"] or not a["supply"]:
+        out.append("Bir tomonda hozircha aniq zona yo‘q.")
     plan = []
     if a["res"]:
         plan.append(f"M5 sham {a['res']:.2f} dan yuqorida yopilsa, o‘sish kuchayishi mumkin")
@@ -110,6 +126,13 @@ def chart(c: list[dict], a: dict) -> bytes:
         col = "#2ecc8f" if sg > 0 else "#f0605d"
         ax.add_patch(Rectangle((i - 1, lo), n - i + 1, hi - lo, color=col, alpha=0.16))
         ax.text(i - 1, hi, "FVG", color=col, fontsize=9, va="bottom")
+    for key, label, col in (("demand", "BUY kirish / SELL chiqish", "#2ecc8f"),
+                            ("supply", "SELL kirish / BUY chiqish", "#f0605d")):
+        if a[key]:
+            lo, hi = a[key]
+            ax.add_patch(Rectangle((-1, lo), n + 1, hi - lo, color=col, alpha=0.22, zorder=0.5))
+            ax.text(0, hi if key == "demand" else lo, label, color=col, fontsize=9,
+                    va="bottom" if key == "demand" else "top")
     for key, label in (("eqh", "EQH"), ("eql", "EQL")):
         if a[key]:
             first, second, level = a[key]
