@@ -38,6 +38,7 @@ from google.genai import types
 import mt5_cloud
 import mt5_scalp
 import channels
+import tahlil
 import news_demo
 import shadow
 from support_handlers import is_support_waiting, register_support_handlers
@@ -3722,6 +3723,7 @@ async def admin_menu_kb() -> InlineKeyboardMarkup:
             [InlineKeyboardButton(text=all_btn, callback_data="adm:toggle_all")],
             [InlineKeyboardButton(text=mode_btn, callback_data="adm:toggle_mode")],
             [InlineKeyboardButton(text=pw_btn, callback_data="adm:toggle_paywall")],
+            [InlineKeyboardButton(text="📐 Grafik tahlili", callback_data="adm:tahlil")],
             [InlineKeyboardButton(text="📊 Foydalanuvchilar statistikasi", callback_data="adm:users")],
             [
                 InlineKeyboardButton(text="🔎 Kanallar: 1 hafta", callback_data="adm:ch7"),
@@ -3747,6 +3749,11 @@ async def admin_menu_cb(callback: CallbackQuery):
         await callback.answer("Faqat admin.", show_alert=True)
         return
     action = callback.data.split(":", 1)[1]
+    if action == "tahlil":
+        await callback.answer()
+        if callback.message:
+            await send_analysis(callback.message)
+        return
     if action in ("users", "ch7", "ch30", "access"):
         await callback.answer()
         if callback.message:
@@ -5063,6 +5070,31 @@ async def channel_loop():
             log.exception("Kanal sikli xatosi")
 
 
+async def send_analysis(target: Message):
+    """Oxirgi M5 shamlar bo‘yicha rasm va tahlil."""
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute("SELECT ts, o, h, l, c FROM bars ORDER BY ts DESC LIMIT 480")
+        rows = [tuple(r) for r in reversed(await cur.fetchall())]
+    candles = tahlil.resample(rows)[-96:]
+    result = tahlil.analyze(candles)
+    if not result:
+        await send_safe_html(target, "Tahlil uchun narx ma’lumoti hali yetarli emas.")
+        return
+    last = _parse_ts(rows[-1][0])
+    stale = utc_now() - last > timedelta(minutes=10)
+    png = await asyncio.to_thread(tahlil.chart, candles, result)
+    await target.answer_photo(BufferedInputFile(png, filename="tahlil.png"))
+    await send_safe_html(target, tahlil.text(result, f"{last:%d.%m %H:%M} UTC", stale))
+
+
+@dp.message(Command("tahlil"))
+async def cmd_tahlil(message: Message):
+    if not is_admin(message):
+        await send_safe_html(message, "Bu buyruq faqat admin uchun.")
+        return
+    await send_analysis(message)
+
+
 async def cloud_loop():
     while True:
         await asyncio.sleep(3)
@@ -5452,6 +5484,7 @@ ADMIN_COMMANDS = PUBLIC_COMMANDS + [
     BotCommand(command="admin", description="Admin menyusi (barchaga signal va rejimlarni boshqarish)"),
     BotCommand(command="kanal", description="Kanal tekshirgich"),
     BotCommand(command="ruxsat", description="Kanal tekshirgichga ruxsat berish"),
+    BotCommand(command="tahlil", description="Grafik tahlili (rasm bilan)"),
     BotCommand(command="signal", description="Yangi gold signal yuborish"),
     BotCommand(command="open", description="Ochiq signallar va natija kiritish"),
     BotCommand(command="result", description="Signal natijasini kiritish"),
