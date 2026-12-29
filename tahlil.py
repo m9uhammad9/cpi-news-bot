@@ -23,6 +23,71 @@ def _swings(c: list[dict], key: str, pick) -> list[int]:
     return [i for i in range(2, len(c) - 2) if c[i][key] == pick(x[key] for x in c[i - 2:i + 3])]
 
 
+def _sell(c: list[tuple], tol: float = 0.10) -> tuple[dict | None, float | None]:
+    """SELL sxemasi: EQH -> CHoCH -> FVG -> FVG ga qaytish, TP 1:2. c: (o, h, l, c).
+
+    Oxirgi sham hali yopilmagan: sxema faqat yopilgan shamlardan topiladi.
+    Qaytadi: (eng yangi sxema yoki None, CHoCH kutilayotgan daraja yoki None).
+    """
+    H = [x[1] for x in c]
+    L = [x[2] for x in c]
+    done = len(c) - 1
+    rng = max(H) - min(L)
+    peaks = [i for i in range(2, done - 2) if H[i] == max(H[i - 2:i + 3])]
+    wait = None
+    for a, b in reversed(list(zip(peaks, peaks[1:]))):
+        if b - a < 3 or abs(H[a] - H[b]) > tol * rng:
+            continue
+        low = min(L[a:b + 1])
+        brk = next((i for i in range(b + 1, done) if c[i][3] < low), None)
+        if brk is None:
+            if wait is None and max(H[b + 1:]) <= max(H[a], H[b]):
+                wait = low
+            continue
+        for i in range(b + 1, min(brk + 2, done - 1)):
+            if H[i + 1] >= L[i - 1]:
+                continue
+            entry, sl = H[i + 1], max(H[b:i + 1])
+            if sl <= entry:
+                continue
+            tp, state = entry - 2 * (sl - entry), "wait"
+            for j in range(max(i + 2, brk + 1), len(c)):
+                if state == "wait":
+                    if H[j] >= entry:
+                        state = "open"
+                    elif L[j] <= tp:  # narx qaytmasdan ketib qoldi
+                        state = "missed"
+                        break
+                if state == "open":
+                    if H[j] >= sl:  # bitta shamda ikkalasi bo'lsa, SL hisoblanadi
+                        state = "sl"
+                        break
+                    if L[j] <= tp:
+                        state = "tp"
+                        break
+            if state != "missed":
+                return {"at": i, "zone": (H[i + 1], L[i - 1]), "entry": entry, "sl": sl, "tp": tp,
+                        "state": state}, wait
+    return None, wait
+
+
+def strategy(c: list[dict]) -> dict:
+    """SELL sxemasi va uning oynadagi aksi (BUY). Eng yangi sxema olinadi."""
+    sell, sell_wait = _sell([(x["o"], x["h"], x["l"], x["c"]) for x in c])
+    buy, buy_wait = _sell([(-x["o"], -x["l"], -x["h"], -x["c"]) for x in c])
+    if buy:
+        lo, hi = buy["zone"]
+        buy.update(zone=(-hi, -lo), **{k: -buy[k] for k in ("entry", "sl", "tp")})
+    found = [dict(x, side=side) for x, side in ((sell, "SELL"), (buy, "BUY")) if x]
+    live = [x for x in found if x["state"] in ("wait", "open")]
+    best = max(live or found, key=lambda x: x["at"], default=None)
+    return {"trade": best, "wait_sell": sell_wait, "wait_buy": None if buy_wait is None else -buy_wait}
+
+
+STATES = {"wait": "narx kirish zonasiga qaytishi kutilyapti", "open": "narx zonaga kirdi, savdo ochiq",
+          "tp": "tugagan: TP ga yetdi", "sl": "tugagan: SL ga yetdi"}
+
+
 def analyze(c: list[dict]) -> dict | None:
     if len(c) < 30:
         return None
@@ -60,18 +125,10 @@ def analyze(c: list[dict]) -> dict | None:
             filled = any((x["l"] <= lo) if sg > 0 else (x["h"] >= hi) for x in c[i + 2:])
             if not filled:
                 gaps.append((i, lo, hi, sg))
-    # kirish/chiqish zonalari: hali buzilmagan tub va cho'qqilar hamda FVG
-    low_z = [(c[i]["l"], c[i]["l"] + 0.5 * atr) for i in lows if all(x["c"] >= c[i]["l"] for x in c[i + 1:])]
-    high_z = [(c[i]["h"] - 0.5 * atr, c[i]["h"]) for i in highs if all(x["c"] <= c[i]["h"] for x in c[i + 1:])]
-    low_z += [(lo, hi) for _, lo, hi, sg in gaps if sg > 0]
-    high_z += [(lo, hi) for _, lo, hi, sg in gaps if sg < 0]
-    demand = max((z for z in low_z if z[0] <= price), key=lambda z: z[1], default=None)
-    supply = min((z for z in high_z if z[1] >= price and (not demand or z[0] > demand[1])),
-                 key=lambda z: z[0], default=None)
     gaps = sorted(gaps, key=lambda g: abs((g[1] + g[2]) / 2 - price))[:2]
     return {"price": price, "trend": trend, "break": brk, "res": res, "sup": sup,
             "eqh": equal(highs, "h"), "eql": equal(lows, "l"), "fvg": gaps,
-            "demand": demand, "supply": supply}
+            "setup": strategy(c)}
 
 
 def text(a: dict, when: str, stale: bool) -> str:
@@ -92,21 +149,18 @@ def text(a: dict, when: str, stale: bool) -> str:
         out.append(f"Teng tublar (EQL): {a['eql'][2]:.2f}")
     for _, lo, hi, sg in a["fvg"]:
         out.append(f"{'Pastdan tayanch' if sg > 0 else 'Tepadan qarshilik'} bo‘shlig‘i (FVG): {lo:.2f}–{hi:.2f}")
-    out.append("")
-    if a["demand"]:
-        out.append(f"🟢 BUY kirish / SELL chiqish zonasi: <b>{a['demand'][0]:.2f}–{a['demand'][1]:.2f}</b>")
-    if a["supply"]:
-        out.append(f"🔴 SELL kirish / BUY chiqish zonasi: <b>{a['supply'][0]:.2f}–{a['supply'][1]:.2f}</b>")
-    if not a["demand"] or not a["supply"]:
-        out.append("Bir tomonda hozircha aniq zona yo‘q.")
-    plan = []
-    if a["res"]:
-        plan.append(f"M5 sham {a['res']:.2f} dan yuqorida yopilsa, o‘sish kuchayishi mumkin")
-    if a["sup"]:
-        plan.append(f"{a['sup']:.2f} dan pastda yopilsa, tushish kuchayishi mumkin")
-    if plan:
-        out.append("\n<b>Nimani kuzatish:</b> " + "; ".join(plan) + ".")
-    out.append("\nBu tahlil, signal emas. Natija kafolatlanmaydi.")
+    t, out_wait = a["setup"]["trade"], []
+    if t:
+        out.append(f"\n<b>Strategiya: {t['side']}</b> ({STATES[t['state']]})\n"
+                   f"Kirish zonasi: <b>{t['zone'][0]:.2f}–{t['zone'][1]:.2f}</b>\n"
+                   f"Kirish: {t['entry']:.2f}\nSL: {t['sl']:.2f}\nTP (chiqish): {t['tp']:.2f}")
+    if not t or t["state"] in ("tp", "sl"):
+        if a["setup"]["wait_sell"]:
+            out_wait.append(f"SELL uchun sham {a['setup']['wait_sell']:.2f} dan pastda yopilishi kerak")
+        if a["setup"]["wait_buy"]:
+            out_wait.append(f"BUY uchun sham {a['setup']['wait_buy']:.2f} dan yuqorida yopilishi kerak")
+        out.append("\nHozir yangi kirish yo‘q. " + ("; ".join(out_wait) or "Teng cho‘qqi yoki tub kutilyapti") + ".")
+    out.append("\nSignal emas. Bu sxema CPI kunlaridagi sinovda foyda bermagan.")
     return "\n".join(out)
 
 
@@ -126,19 +180,21 @@ def chart(c: list[dict], a: dict) -> bytes:
         col = "#2ecc8f" if sg > 0 else "#f0605d"
         ax.add_patch(Rectangle((i - 1, lo), n - i + 1, hi - lo, color=col, alpha=0.16))
         ax.text(i - 1, hi, "FVG", color=col, fontsize=9, va="bottom")
-    for key, label, col in (("demand", "BUY kirish / SELL chiqish", "#2ecc8f"),
-                            ("supply", "SELL kirish / BUY chiqish", "#f0605d")):
-        if a[key]:
-            lo, hi = a[key]
-            ax.add_patch(Rectangle((-1, lo), n + 1, hi - lo, color=col, alpha=0.22, zorder=0.5))
-            ax.text(0, hi if key == "demand" else lo, label, color=col, fontsize=9,
-                    va="bottom" if key == "demand" else "top")
+    t = a["setup"]["trade"]
+    if t and t["state"] in ("wait", "open"):
+        lo, hi = t["zone"]
+        col = "#2ecc8f" if t["side"] == "BUY" else "#f0605d"
+        ax.add_patch(Rectangle((t["at"], lo), n - t["at"], hi - lo, color=col, alpha=0.3, zorder=0.5))
+        ax.text(t["at"], hi, f"{t['side']} kirish zonasi", color=col, fontsize=9, va="bottom")
+        for label, level, line in (("Kirish", t["entry"], "#ffffff"), ("SL", t["sl"], "#f0605d"), ("TP", t["tp"], "#2ecc8f")):
+            ax.hlines(level, t["at"], n, color=line, linewidth=1.2)
+            ax.text(n + 1, level, f"{label} {level:.2f}", color=line, fontsize=9, va="center")
     for key, label in (("eqh", "EQH"), ("eql", "EQL")):
         if a[key]:
             first, second, level = a[key]
             ax.hlines(level, first, second, color="#8ab4ff", linewidth=1.6)
             ax.text(first, level, label, color="#8ab4ff", fontsize=9, va="bottom" if key == "eqh" else "top")
-    for key, label, col in (("res", "Qarshilik", "#f5c542"), ("sup", "Tayanch", "#f5c542"), ("price", "Narx", "#ffffff")):
+    for key, label, col in (("price", "Narx", "#8b909c"),):
         if a[key]:
             ax.hlines(a[key], -1, n, color=col, linewidth=0.9, linestyle="--")
             ax.text(n + 1, a[key], f"{label} {a[key]:.2f}", color=col, fontsize=9, va="center")
