@@ -4176,8 +4176,9 @@ function chartSvg(d){
   var W = Math.max((view.clientWidth || 390), 260), H = Math.round(Math.max(320, (window.innerHeight || 700) * (st.big ? .78 : .56))), R = 58, T = 6, B = 18, pw = W - R, ph = H - T - B;
   var n = Math.max(10, Math.floor(pw / st.zoom));
   st.off = Math.max(-Math.floor(n * .7), Math.min(st.off, all.length - Math.min(10, all.length)));
-  var off = Math.round(st.off), empty = Math.max(0, -off), end = all.length - Math.max(0, off), v = all.slice(Math.max(0, end - (n - empty)), end), step = pw / Math.max(v.length + empty, Math.min(n, 30)), lv = [], sg = st.mode === "an" ? null : d.chart, an = st.mode === "an" ? d.analysis : null;
-  var zones = an ? [[an.demand, "BUY kirish / SELL chiqish", "#00e08a"], [an.supply, "SELL kirish / BUY chiqish", "#ff5d5d"]].filter(function(x){ return x[0]; }) : [];
+  var off = Math.round(st.off), empty = Math.max(0, -off), end = all.length - Math.max(0, off), v = all.slice(Math.max(0, end - (n - empty)), end), step = pw / Math.max(v.length + empty, Math.min(n, 30)), lv = [], sg = st.mode === "an" ? null : d.chart, tr = st.mode === "an" ? setupOf(d) : null;
+  var zones = tr ? [[tr.zone, tr.side + " kirish zonasi", tr.side === "BUY" ? "#00e08a" : "#ff5d5d"]] : [];
+  if (tr) { lv = [["KIRISH", tr.entry, "#e6f4ee"], ["SL", tr.sl, "#ff5d5d"], ["TP", tr.tp, "#00e08a"]]; }
   if (sg) { lv = [["KIRISH", sg.entry, "#e6f4ee"], ["SL", sg.sl, "#ff5d5d"], ["TP1", sg.tp1, "#00e08a"], ["TP2", sg.tp2, "#00e08a"], ["TP3", sg.tp3, "#00e08a"]].filter(function(x){ return x[1] !== null; }); }
   var lo = Infinity, hi = -Infinity;
   v.forEach(function(c){ lo = Math.min(lo, c[3]); hi = Math.max(hi, c[2]); });
@@ -4217,7 +4218,7 @@ function chartSvg(d){
   zones.forEach(function(x){
     var top = +y(x[0][1]), zh = Math.max(+y(x[0][0]) - top, 2);
     h += '<rect x="0" y="' + top + '" width="' + pw + '" height="' + zh.toFixed(1) + '" fill="' + x[2] + '" fill-opacity=".18" stroke="' + x[2] + '" stroke-opacity=".6"/>'
-      + '<text class="lv" x="3" y="' + (x[2] === "#00e08a" ? top + zh + 11 : top - 3).toFixed(1) + '" fill="' + x[2] + '">' + x[1] + '</text>'; });
+      + '<text class="lv" x="3" y="' + (tr.side === "BUY" ? top + zh + 11 : top - 3).toFixed(1) + '" fill="' + x[2] + '">' + x[1] + '</text>'; });
   var used = [];
   lv.forEach(function(x){ h += '<path d="M0 ' + y(x[1]) + 'H' + pw + '" stroke="' + x[2] + '" stroke-dasharray="5 4"/>';
     var ty = +y(x[1]) - 3; if (used.some(function(u){ return Math.abs(u - ty) < 10; })) { return; } used.push(ty);
@@ -4305,13 +4306,23 @@ function levels(d){
   return h + '</div>';
 }
 
+function setupOf(d){ var a = d.analysis && d.analysis[st.tf], t = a && a.trade; return t && (t.state === "wait" || t.state === "open") ? t : null; }
 function analysisBox(a){
   if (!a) { return '<div class="sigbox">Tahlil uchun narx ma’lumoti hali yetarli emas.</div>'; }
-  function z(name, v, cls){ return '<div class="' + cls + '">' + name + ': ' + (v ? '<b>' + v[0].toFixed(2) + ' – ' + v[1].toFixed(2) + '</b>' : 'hozircha aniq zona yo‘q') + '</div>'; }
-  return '<div class="sigbox"><div>Yo‘nalish (M5): ' + ({up: "yuqoriga", down: "pastga", flat: "aniq emas"})[a.trend] + '</div>'
-    + z("BUY kirish / SELL chiqish", a.demand, "up") + z("SELL kirish / BUY chiqish", a.supply, "dn")
-    + (a.res ? '<div>Qarshilik: ' + a.res.toFixed(2) + '</div>' : '') + (a.sup ? '<div>Tayanch: ' + a.sup.toFixed(2) + '</div>' : '')
-    + '<div class="mute small">' + esc(a.time) + ' holatiga. Bu tahlil, signal emas.</div></div>';
+  var t = a.trade, h = '<div class="sigbox"><div>Yo‘nalish (M' + st.tf + '): ' + ({up: "yuqoriga", down: "pastga", flat: "aniq emas"})[a.trend] + '</div>';
+  if (t) {
+    var names = {wait: "narx kirish zonasiga qaytishi kutilyapti", open: "narx zonaga kirdi, savdo ochiq", tp: "tugagan: TP ga yetdi", sl: "tugagan: SL ga yetdi"};
+    h += '<div class="' + (t.side === "BUY" ? "up" : "dn") + '"><b>' + t.side + '</b> · ' + names[t.state] + '</div>'
+      + '<div class="grid3"><div><span class="mute">KIRISH</span><b>' + t.entry.toFixed(2) + '</b></div><div><span class="mute">SL</span><b class="dn">' + t.sl.toFixed(2) + '</b></div><div><span class="mute">TP (chiqish)</span><b class="up">' + t.tp.toFixed(2) + '</b></div></div>'
+      + '<div>Kirish zonasi: ' + t.zone[0].toFixed(2) + ' – ' + t.zone[1].toFixed(2) + '</div>';
+  }
+  if (!t || t.state === "tp" || t.state === "sl") {
+    var w = [];
+    if (a.wait_sell) { w.push("SELL uchun sham " + a.wait_sell.toFixed(2) + " dan pastda yopilishi kerak"); }
+    if (a.wait_buy) { w.push("BUY uchun sham " + a.wait_buy.toFixed(2) + " dan yuqorida yopilishi kerak"); }
+    h += '<div>Hozir yangi kirish yo‘q. ' + (w.join("; ") || "Teng cho‘qqi yoki tub kutilyapti") + '.</div>';
+  }
+  return h + '<div class="mute small">' + esc(a.time) + ' holatiga. Signal emas. Bu sxema CPI kunlaridagi sinovda foyda bermagan.</div></div>';
 }
 
 function ticker(d){
@@ -4323,7 +4334,7 @@ function ticker(d){
   h += '<span class="grow"></span><button class="chip" data-z="out" aria-label="Uzoqlashtirish">−</button><button class="chip" data-z="in" aria-label="Yaqinlashtirish">+</button><button class="chip' + (st.big ? ' on' : '') + '" data-z="big" aria-label="Kattalashtirish">⛶</button></div>';
   if (v.length > 1) { h += '<div id="ohlc" class="mute">' + ohlc(st.shown.v[st.shown.v.length - 1]) + '</div>'; }
   h += '<div id="chartwrap"><div id="chartbox">' + chart + '</div>' + (v.length > 1 ? '<div id="axis" style="width:' + (58 / st.shown.w * 100).toFixed(1) + '%" aria-label="Narx shkalasi"></div>' : '') + '</div>';
-  if (st.mode === "an") { return h + analysisBox(d.analysis) + '</div>'; }
+  if (st.mode === "an") { return h + analysisBox((d.analysis || {})[st.tf]) + '</div>'; }
   h += levels(d);
   var g = d.chart;
   if (g) {
@@ -4932,13 +4943,10 @@ async def api_robot(request):
     data["candles"] = await chart_candles(end=end)
     data["market_closed"] = not market_open(utc_now())
     if int(user["id"]) in ADMIN_IDS:  # tahlil hozircha faqat adminga
-        _, a, ts = await load_analysis()
-        data["analysis"] = a and {
-            "trend": a["trend"],
-            "time": fmt_local_dt(ts),
-            **{k: a[k] and [round(x, 2) for x in a[k]] for k in ("demand", "supply")},
-            **{k: a[k] and round(a[k], 2) for k in ("res", "sup")},
-        }
+        data["analysis"] = {}
+        for tf in (1, 5, 15):
+            _, a, ts = await load_analysis(tf)
+            data["analysis"][str(tf)] = a and {"trend": a["trend"], "time": fmt_local_dt(ts), **a["setup"]}
     data["rules"] = {"sl": " / ".join(map(str, SL_STEPS)), "tp": " / ".join(map(str, TP_PIPS))}
     return _api_json({"ok": True, **data})
 
@@ -5210,12 +5218,15 @@ async def channel_loop():
             log.exception("Kanal sikli xatosi")
 
 
-async def load_analysis() -> tuple:
-    """Oxirgi M5 shamlar, ularning tahlili va oxirgi narx vaqti."""
+async def load_analysis(tf: int = 5) -> tuple:
+    """Oxirgi 96 ta sham, ularning tahlili va oxirgi narx vaqti (jonli sham bilan)."""
     async with aiosqlite.connect(DB_NAME) as db:
-        cur = await db.execute("SELECT ts, o, h, l, c FROM bars ORDER BY ts DESC LIMIT 480")
+        cur = await db.execute("SELECT ts, o, h, l, c FROM bars ORDER BY ts DESC LIMIT ?", (96 * tf,))
         rows = [tuple(r) for r in reversed(await cur.fetchall())]
-    candles = tahlil.resample(rows)[-96:]
+    live = live_bar()
+    if live and (not rows or live["ts"] > rows[-1][0]):
+        rows.append(tuple(live[k] for k in ("ts", "o", "h", "l", "c")))
+    candles = tahlil.resample(rows, tf)[-96:]
     return candles, tahlil.analyze(candles), rows[-1][0] if rows else None
 
 
