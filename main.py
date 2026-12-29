@@ -4047,14 +4047,14 @@ function loadReferral(){
 
 function loadRobot(){
   api("/api/robot", {signal: st.sig}).then(function(d){ st.robot = d;
-    if (st.autotf && d.chart) { var age = (d.chart.open ? Date.now() / 1000 - d.chart.t : 600) / 60; st.tf = age < 35 ? "1" : age < 200 ? "5" : "15"; st.autotf = false; } if (st.tab === "robot" && !grab) { renderRobot(); } })
+    if (st.autotf && d.chart && st.mode === "sig") { var age = (d.chart.open ? Date.now() / 1000 - d.chart.t : 600) / 60; st.tf = age < 35 ? "1" : age < 200 ? "5" : "15"; st.autotf = false; } if (st.tab === "robot" && !grab) { renderRobot(); } })
     .catch(function(e){ if (st.tab === "robot") { errorCard(e.message); } });
 }
 // jonli narx: oxirgi sham har 2 soniyada yuradi
 setInterval(function(){
-  if (st.tab !== "robot" || st.bot || st.mode === "tv" || st.sig || grab || document.hidden || !st.robot) { return; }
+  if (st.tab !== "robot" || st.bot || st.mode === "tv" || grab || document.hidden || !st.robot) { return; }
   fetch("/api/price").then(function(r){ return r.json(); }).then(function(q){
-    var d = st.robot; if (!q.ok || !d || !d.candles || st.sig || grab) { return; }
+    var d = st.robot; if (!q.ok || !d || !d.candles || past(d) || grab) { return; }
     [1, 5, 15].forEach(function(tf){
       var a = d.candles[tf], t = q.t - q.t % (tf * 60), x = a && a[a.length - 1];
       if (!x || t < x[0]) { return; }
@@ -4190,7 +4190,7 @@ function chartSvg(d){
   var rows = Math.max(5, Math.round(ph / 30));
   var busy = lv.map(function(x){ return x[1]; }).concat(v[v.length - 1][4]).map(function(p){ return Math.max(T + 8, Math.min(T + ph - 8, +y(p))); });
   // sham yopilishigacha qolgan vaqt: faqat narx jonli bo‘lsa
-  var live = !d.market_closed && !st.sig && Date.now() / 1000 - all[all.length - 1][0] < st.tf * 60 + 300;
+  var live = !d.market_closed && !past(d) && Date.now() / 1000 - all[all.length - 1][0] < st.tf * 60 + 300;
   var py = Math.max(T + 8, Math.min(T + ph - 8, +y(v[v.length - 1][4]))), cy = live ? (py + 24 > T + ph ? py - 16 : py + 16) : py;
   if (live) { busy.push(cy); }
   for (var g = 0; g < rows; g++) { var p = lo + (hi - lo) * (g + .5) / rows;
@@ -4243,6 +4243,8 @@ function chartSvg(d){
 }
 function left(){ var p = st.tf * 60, s = p - Math.floor(Date.now() / 1000) % p; return (s / 60 < 10 ? "0" : "") + Math.floor(s / 60) + ":" + (s % 60 < 10 ? "0" : "") + s % 60; }
 setInterval(function(){ var e = document.getElementById("left"); if (e) { e.textContent = left(); } }, 1000);
+function past(d){ return !!st.sig && !(d.chart && d.chart.open); }
+function tfChips(){ return [["1", "M1"], ["5", "M5"], ["15", "M15"]].map(function(t){ return '<button class="chip' + (st.tf === t[0] ? ' on' : '') + '" data-tf="' + t[0] + '">' + t[1] + '</button>'; }).join(""); }
 function ohlc(c){ return hhmm(c[0]) + "  O " + c[1].toFixed(2) + "  H " + c[2].toFixed(2) + "  L " + c[3].toFixed(2) + "  C " + c[4].toFixed(2); }
 function crosshair(e){
   var svg = inChart(e) && !onAxis(e) && document.querySelector("#chartbox svg.chart"); if (!svg || !st.shown) { return; }
@@ -4314,10 +4316,10 @@ function analysisBox(a){
 
 function ticker(d){
   var v = (d.candles || {})[st.tf] || [], all = v, stale = all.length && Date.now() / 1000 - all[all.length - 1][0] > st.tf * 60 + 300,
-    h = '<div class="ticker"><div class="quote"><div><b>XAUUSD · M' + st.tf + '</b><span>Gold vs US Dollar</span><span><span class="dot' + (stale || d.market_closed ? " off" : "") + '"></span>' + (d.market_closed ? "Bozor yopiq" : stale ? "Narx yangilanmayapti" : "Jonli, daqiqalik") + ' · ' + esc(d.price_time || "") + '</span></div><strong>' + esc(d.price || "—") + '</strong></div>';
+    h = '<div class="ticker"><div class="quote"><div><b>XAUUSD · M' + st.tf + '</b><span>Gold vs US Dollar</span><span><span class="dot' + (stale || past(d) || d.market_closed ? " off" : "") + '"></span>' + (past(d) ? "Yopilgan signal" : d.market_closed ? "Bozor yopiq" : stale ? "Narx yangilanmayapti" : "Jonli, daqiqalik") + ' · ' + esc(d.price_time || "") + '</span></div><strong>' + esc(d.price || "—") + '</strong></div>';
   var chart = chartSvg(d);
   h += '<div class="tfs">';
-  [["1", "M1"], ["5", "M5"], ["15", "M15"]].forEach(function(t){ h += '<button class="chip' + (st.tf === t[0] ? ' on' : '') + '" data-tf="' + t[0] + '">' + t[1] + '</button>'; });
+  h += tfChips();
   h += '<span class="grow"></span><button class="chip" data-z="out" aria-label="Uzoqlashtirish">−</button><button class="chip" data-z="in" aria-label="Yaqinlashtirish">+</button><button class="chip' + (st.big ? ' on' : '') + '" data-z="big" aria-label="Kattalashtirish">⛶</button></div>';
   if (v.length > 1) { h += '<div id="ohlc" class="mute">' + ohlc(st.shown.v[st.shown.v.length - 1]) + '</div>'; }
   h += '<div id="chartwrap"><div id="chartbox">' + chart + '</div>' + (v.length > 1 ? '<div id="axis" style="width:' + (58 / st.shown.w * 100).toFixed(1) + '%" aria-label="Narx shkalasi"></div>' : '') + '</div>';
@@ -4359,7 +4361,7 @@ function mountTv(){
   if (!box) { return; }
   var sc = document.createElement("script");
   sc.src = "https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js"; sc.async = true;
-  sc.innerHTML = JSON.stringify({autosize: true, symbol: "OANDA:XAUUSD", interval: "1", timezone: "__TZ__", theme: "dark", style: "1", locale: "en", allow_symbol_change: false, save_image: false, support_host: "https://www.tradingview.com"});
+  sc.innerHTML = JSON.stringify({autosize: true, symbol: "OANDA:XAUUSD", interval: st.tf, timezone: "__TZ__", theme: "dark", style: "1", locale: "en", allow_symbol_change: false, save_image: false, support_host: "https://www.tradingview.com"});
   box.firstChild.appendChild(sc);
 }
 
@@ -4373,7 +4375,7 @@ function robotHome(d){
   var tv = st.mode === "tv", rest = (tv ? '<div class="ticker">' + tvLevels(d) + '</div>' : '') + robotList(d);
   if (tv && document.getElementById("tvbox")) { document.getElementById("below").innerHTML = rest; return; }
   view.innerHTML = chartTabs() + (tv
-    ? '<div id="tvbox"><div class="tradingview-widget-container" style="height:100%;width:100%"><div class="tradingview-widget-container__widget" style="height:100%;width:100%"></div></div></div><div class="small" style="line-height:26px;text-align:center"><a class="mute" href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView grafigi</a></div>'
+    ? '<div class="tfs" style="margin:10px 12px 0;align-items:center">' + tfChips() + '<span class="grow"></span>' + (d.market_closed ? '<span class="mute small">Bozor yopiq</span>' : '<span class="mute small">Sham yopilishiga</span><b id="left">' + left() + '</b>') + '</div><div id="tvbox"><div class="tradingview-widget-container" style="height:100%;width:100%"><div class="tradingview-widget-container__widget" style="height:100%;width:100%"></div></div></div><div class="small" style="line-height:26px;text-align:center"><a class="mute" href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView grafigi</a></div>'
     : ticker(d)) + '<div id="below">' + rest + '</div>';
   if (tv) { mountTv(); }
 }
@@ -4533,7 +4535,7 @@ document.addEventListener("click", function(e){
   else if (t.hasAttribute("data-sig")) { st.mode = "sig"; st.sig = parseInt(t.getAttribute("data-sig"), 10); st.off = 0; st.yz = 1; st.yo = 0; st.autotf = true; st.bot = 0; st.robot = null; loading(); loadRobot(); window.scrollTo(0, 0); }
   else if (t.hasAttribute("data-live")) { st.mode = "tv"; st.sig = 0; st.off = 0; st.yz = 1; st.yo = 0; st.autotf = true; loadRobot(); }
   else if (t.hasAttribute("data-z")) { var z = t.getAttribute("data-z"); if (z === "big") { st.big = !st.big; renderRobot(); } else { zoomBy(z === "in" ? 1.35 : 1 / 1.35); } }
-  else if (t.hasAttribute("data-tf")) { st.off = 0; st.yz = 1; st.yo = 0; st.tf = t.getAttribute("data-tf"); renderRobot(); }
+  else if (t.hasAttribute("data-tf")) { st.off = 0; st.yz = 1; st.yo = 0; st.tf = t.getAttribute("data-tf"); if (st.mode === "tv") { view.innerHTML = ""; } renderRobot(); }
   else if (t.hasAttribute("data-pane")) { st.pane = t.getAttribute("data-pane"); renderRobot(); }
   else if (t.hasAttribute("data-stats")) { st.stats = t.getAttribute("data-stats"); renderRobot(); }
   else if (t.hasAttribute("data-broker")) { st.broker = t.getAttribute("data-broker"); renderRobot(); }
