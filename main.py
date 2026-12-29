@@ -1555,12 +1555,27 @@ async def poll_once() -> int:
     return len(new)
 
 
+async def catch_up(last: str):
+    """Bot narx olmagan vaqtdagi shamlarni ochiq signallarga qo'llaydi (yangi signal bermaydi)."""
+    async with aiosqlite.connect(DB_NAME) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT * FROM bars WHERE ts > ? ORDER BY ts", (last,))
+        missed = [dict(r) for r in await cur.fetchall()]
+    for bar in missed:
+        await process_bar(bar, engine=False)
+
+
 async def price_poll_loop():
     if not TWELVEDATA_API_KEY:
+        _spawn(live_loop())
         return
     log.info("Narx manbai: Twelve Data (%s)", PRICE_SYMBOL)
     await drop_closed_data()
-    await fill_history(BARS[-1]["ts"] if BARS else (utc_now() - timedelta(minutes=5)).strftime(TS_FMT))
+    last = BARS[-1]["ts"] if BARS else ""
+    await fill_history("9999")
+    if last:
+        await catch_up(last)
+    _spawn(live_loop())  # catch_up'dan keyin: jonli sham oraliqni yashirib qo'ymasin
     while True:
         try:
             now = utc_now()
@@ -1569,6 +1584,75 @@ async def price_poll_loop():
         except Exception:
             log.exception("Narx so'rovida xato")
         await asyncio.sleep(max(63 - utc_now().second, 1))
+
+
+# Jonli narx (kalitsiz): grafik har soniyada yursin va signal tunda ham kuzatilsin
+LIVE_URL = "https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD"
+LIVE: dict = {}  # shakllanayotgan M1 sham: m (boshlanish), o, h, l, c, at
+
+
+def parse_quote(data, now: datetime) -> float | None:
+    """Bid va ask o'rtasi. 60 soniyadan eski narx olinmaydi."""
+    try:
+        q = data[0]
+        if now.timestamp() - q["ts"] / 1000 > 60:
+            return None
+        p = q["spreadProfilePrices"][0]
+        return round((p["bid"] + p["ask"]) / 2, 2)
+    except (KeyError, IndexError, TypeError):
+        return None
+
+
+def twelve_hours(t: datetime) -> bool:
+    return t.weekday() < 5 and TRADE_START_UTC <= t.hour < TRADE_END_UTC
+
+
+def live_bar() -> dict | None:
+    if not LIVE:
+        return None
+    close = LIVE["m"] + timedelta(minutes=1)
+    return {"ts": close.strftime(TS_FMT), **{k: LIVE[k] for k in "ohlc"}}
+
+
+async def live_tick(price: float, now: datetime):
+    minute = now.replace(second=0, microsecond=0)
+    if LIVE.get("m") == minute:
+        LIVE.update(h=max(LIVE["h"], price), l=min(LIVE["l"], price), c=price)
+        return
+    done, start = live_bar(), LIVE.get("m")
+    LIVE.update(m=minute, o=price, h=price, l=price, c=price)
+    # ish soatlarida shamlar Twelve Data'dan keladi; tashqarisida shu yerdan yoziladi
+    if done and not twelve_hours(start) and (not BARS or done["ts"] > BARS[-1]["ts"]):
+        await store_bar(done)
+        await process_bar(done, engine=False)
+
+
+async def live_loop():
+    warned = -1e9
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as session:
+        while True:
+            try:
+                now = utc_now()
+                if market_open(now):
+                    async with session.get(LIVE_URL) as r:
+                        price = parse_quote(await r.json(content_type=None), now)
+                    if price:
+                        await live_tick(price, utc_now())
+                else:
+                    LIVE.clear()
+            except Exception as e:
+                if time.monotonic() - warned > 600:
+                    warned = time.monotonic()
+                    log.warning("Jonli narx olinmadi: %r", e)
+            await asyncio.sleep(2)
+
+
+async def api_price(request):
+    bar = live_bar()
+    if not bar:
+        return _api_json({"ok": False})
+    return _api_json({"ok": True, "t": int(LIVE["m"].timestamp()), "time": fmt_local_dt(bar["ts"], with_date=False),
+                      **{k: bar[k] for k in "ohlc"}})
 
 
 def atr(bars: list[dict], n: int = 14) -> float | None:
@@ -3966,6 +4050,21 @@ function loadRobot(){
     if (st.autotf && d.chart) { var age = (d.chart.open ? Date.now() / 1000 - d.chart.t : 600) / 60; st.tf = age < 35 ? "1" : age < 200 ? "5" : "15"; st.autotf = false; } if (st.tab === "robot" && !grab) { renderRobot(); } })
     .catch(function(e){ if (st.tab === "robot") { errorCard(e.message); } });
 }
+// jonli narx: oxirgi sham har 2 soniyada yuradi
+setInterval(function(){
+  if (st.tab !== "robot" || st.bot || st.mode === "tv" || st.sig || grab || document.hidden || !st.robot) { return; }
+  fetch("/api/price").then(function(r){ return r.json(); }).then(function(q){
+    var d = st.robot; if (!q.ok || !d || !d.candles || st.sig || grab) { return; }
+    [1, 5, 15].forEach(function(tf){
+      var a = d.candles[tf], t = q.t - q.t % (tf * 60), x = a && a[a.length - 1];
+      if (!x || t < x[0]) { return; }
+      if (t === x[0]) { x[2] = Math.max(x[2], q.h); x[3] = Math.min(x[3], q.l); x[4] = q.c; } else { a.push([t, q.o, q.h, q.l, q.c]); }
+    });
+    d.price = q.c.toFixed(2); d.price_time = q.time;
+    var p = document.querySelector(".quote strong"); if (p) { p.textContent = d.price; }
+    if ((d.candles[st.tf] || []).length > 1) { redraw(); }
+  }).catch(function(){});
+}, 2000);
 setInterval(function(){ var v = document.querySelector("video"); if (grab || (v && v.currentTime > 0 && !v.ended)) { return; }
   if (st.tab === "robot" && !document.hidden && st.robot && !(document.activeElement && /^(INPUT|SELECT)$/.test(document.activeElement.tagName))) { loadRobot(); } }, 20000);
 document.addEventListener("input", function(e){
@@ -4544,8 +4643,12 @@ async def _api_body(request) -> dict:
         return {}
 
 
+# TradingView vidjeti Toshkent nomini tanimaydi, o'sha UTC+5 mintaqa beriladi
+TV_TZ = {"Asia/Tashkent": "Asia/Ashkhabad", "Asia/Samarkand": "Asia/Ashkhabad"}
+
+
 async def miniapp_page(request):
-    return web.Response(text=MINIAPP_HTML.replace("__TZ__", BOT_TZ_NAME), content_type="text/html", headers={"Cache-Control": "no-store"})
+    return web.Response(text=MINIAPP_HTML.replace("__TZ__", TV_TZ.get(BOT_TZ_NAME, BOT_TZ_NAME)), content_type="text/html", headers={"Cache-Control": "no-store"})
 
 
 async def api_plans(request):
@@ -4720,6 +4823,9 @@ async def chart_candles(limit: int = 300, end: str | None = None) -> dict:
             "SELECT ts, o, h, l, c FROM bars WHERE ts <= ? ORDER BY ts DESC LIMIT ?", (end or "9999", limit * 15)
         )
         rows = list(reversed(await cur.fetchall()))
+    live = live_bar()
+    if live and not end and (not rows or live["ts"] > rows[-1][0]):
+        rows.append(tuple(live[k] for k in ("ts", "o", "h", "l", "c")))
     out = {}
     for tf in (1, 5, 15):
         bars = []
@@ -4744,6 +4850,8 @@ async def api_robot(request):
     data = await robot_state()
     sig = data.pop("signal")
     data["locked"] = not can_see
+    if live := live_bar():
+        data["price"], data["price_time"] = f"{live['c']:.2f}", fmt_local_dt(live["ts"], with_date=False)
     if not can_see:
         data["expected"] = None
     elif sig:
@@ -6106,6 +6214,7 @@ async def start_web() -> web.AppRunner:
     app.router.add_post("/webhook/tv", tv_webhook)
     app.router.add_get("/app", miniapp_page)
     app.router.add_post("/api/plans", api_plans)
+    app.router.add_get("/api/price", api_price)
     app.router.add_post("/api/robot", api_robot)
     app.router.add_post("/api/mt5/register", api_mt5_register)
     app.router.add_post("/api/mt5/file", api_mt5_file)
