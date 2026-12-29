@@ -4090,6 +4090,10 @@ function chartSvg(d){
   var h = '<svg class="chart" viewBox="0 0 ' + W + ' ' + H + '" width="100%">';
   var rows = Math.max(5, Math.round(ph / 30));
   var busy = lv.map(function(x){ return x[1]; }).concat(v[v.length - 1][4]).map(function(p){ return Math.max(T + 8, Math.min(T + ph - 8, +y(p))); });
+  // sham yopilishigacha qolgan vaqt: faqat narx jonli bo‘lsa
+  var live = !d.market_closed && !st.sig && Date.now() / 1000 - all[all.length - 1][0] < st.tf * 60 + 300;
+  var py = Math.max(T + 8, Math.min(T + ph - 8, +y(v[v.length - 1][4]))), cy = live ? (py + 24 > T + ph ? py - 16 : py + 16) : py;
+  if (live) { busy.push(cy); }
   for (var g = 0; g < rows; g++) { var p = lo + (hi - lo) * (g + .5) / rows;
     h += '<path d="M0 ' + y(p) + 'H' + pw + '" stroke="#2b3038" stroke-dasharray="3 3"/>';
     if (busy.some(function(u){ return Math.abs(u - y(p)) < 14; })) { continue; }
@@ -4126,18 +4130,20 @@ function chartSvg(d){
       + '<text class="lv" x="' + lx.toFixed(1) + '" y="' + ly + '" text-anchor="middle" fill="' + ac + '" font-weight="700">' + sg.side + ' shu yerdan</text>';
   }
   var c = v[v.length - 1], col = c[4] >= c[1] ? "#26a69a" : "#ef5350";
-  var py = Math.max(T + 8, Math.min(T + ph - 8, +y(c[4])));
   h += '</g>' + times;
-  var tags = [py];
+  var tags = [py, cy];
   lv.forEach(function(x){
     var ty = Math.max(T + 8, Math.min(T + ph - 8, +y(x[1]))); if (tags.some(function(u){ return Math.abs(u - ty) < 16; })) { return; } tags.push(ty);
     h += '<rect x="' + pw + '" y="' + (ty - 8) + '" width="' + R + '" height="16" fill="#04090a" stroke="' + x[2] + '"/><text x="' + (pw + 5) + '" y="' + (ty + 3.5) + '" fill="' + x[2] + '">' + x[1].toFixed(2) + '</text>';
   });
   h += '<path d="M0 ' + py + 'H' + pw + '" stroke="' + col + '" stroke-dasharray="2 3"/><rect x="' + pw + '" y="' + (py - 8) + '" width="' + R + '" height="16" fill="' + col + '"/><text x="' + (pw + 5) + '" y="' + (py + 3.5) + '" fill="#fff" font-weight="700">' + c[4].toFixed(3) + '</text>';
+  if (live) { h += '<rect x="' + pw + '" y="' + (cy - 8) + '" width="' + R + '" height="16" fill="#04090a" stroke="' + col + '"/><text id="left" x="' + (pw + R / 2) + '" y="' + (cy + 3.5) + '" text-anchor="middle" fill="#fff">' + left() + '</text>'; }
   h += '<path id="cross" d="" stroke="#6f8f85" stroke-dasharray="3 3"/></svg>';
   st.shown = {v: v, step: step, w: W, h: T + ph, ph: ph};
   return h;
 }
+function left(){ var p = st.tf * 60, s = p - Math.floor(Date.now() / 1000) % p; return (s / 60 < 10 ? "0" : "") + Math.floor(s / 60) + ":" + (s % 60 < 10 ? "0" : "") + s % 60; }
+setInterval(function(){ var e = document.getElementById("left"); if (e) { e.textContent = left(); } }, 1000);
 function ohlc(c){ return hhmm(c[0]) + "  O " + c[1].toFixed(2) + "  H " + c[2].toFixed(2) + "  L " + c[3].toFixed(2) + "  C " + c[4].toFixed(2); }
 function crosshair(e){
   var svg = inChart(e) && !onAxis(e) && document.querySelector("#chartbox svg.chart"); if (!svg || !st.shown) { return; }
