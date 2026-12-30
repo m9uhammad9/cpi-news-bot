@@ -37,6 +37,7 @@ from google import genai
 from google.genai import types
 import mt5_cloud
 import mt5_scalp
+import mt5_stats
 import channels
 import tahlil
 import news_demo
@@ -3981,6 +3982,21 @@ table{width:100%;border-collapse:collapse}
 .big{height:380px;margin:10px 12px;border:1px solid var(--line);border-radius:6px;overflow:hidden}
 .ava{display:block;width:60px;height:60px;border:1px solid var(--line);border-radius:6px;overflow:hidden}
 .ava img{width:100%;height:100%;display:block;object-fit:cover;object-position:50% 0;transform:scale(1.5);transform-origin:50% 22%}
+.big{position:relative}
+.big .st{position:absolute;left:10px;right:10px;bottom:10px;padding:9px 12px;border:1px solid var(--bc);border-radius:10px;background:rgba(6,8,12,.86);font-size:12px;letter-spacing:.3px;color:#fff}
+.big.live{border-color:var(--bc);box-shadow:0 0 18px var(--bc)}
+.big .eq{position:absolute;top:0;bottom:56px;width:34px;display:flex;flex-direction:column;justify-content:flex-end;gap:5px;padding:8px}
+.big .eq.l{left:0}.big .eq.r{right:0;align-items:flex-end}
+.big .eq i{height:4px;border-radius:2px;background:var(--bc);width:8px;opacity:.35}
+.big.live .eq i{animation:eq 1.2s ease-in-out infinite alternate}
+@keyframes eq{to{width:22px;opacity:1}}
+@media (prefers-reduced-motion:reduce){.big.live .eq i{animation:none}}
+.seg{gap:6px}.seg .chip{flex:1 1 0;min-width:0;padding:8px 2px;font:inherit;font-size:12px}
+.per{display:flex;gap:6px;margin:10px 12px}.per .chip{flex:1;padding:8px 2px;font:inherit;font-size:12px}
+.tiles{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:0 12px}
+.tiles div{border:1px solid var(--line);border-radius:10px;padding:12px 8px;text-align:center}
+.tiles span{display:block;font-size:10px;letter-spacing:.6px}.tiles b{display:block;margin-top:6px;font-size:18px}
+.deal{display:flex;justify-content:space-between;gap:8px;margin:8px 12px;padding:10px 14px;border:1px solid var(--line);border-radius:22px;font-size:13px}
 .two{display:flex;gap:8px;margin:10px 12px}.two .btn{margin:0}
 .back{margin:10px 12px 0;padding:8px 14px;background:transparent;border:1px solid var(--line);border-radius:4px;color:var(--text);font:inherit}
 .step{display:flex;gap:10px;border-top:1px solid var(--line);margin-top:10px;padding-top:10px}
@@ -4005,7 +4021,7 @@ if (tg) { try { tg.ready(); tg.expand(); if (tg.disableVerticalSwipes) { tg.disa
 var INIT = tg ? (tg.initData || "") : "";
 var view = document.getElementById("view");
 var NEWS = [["all","Hammasi"],["CPI","CPI"],["NFP","NFP"],["FOMC","FOMC"],["PPI","PPI"],["CORE_CPI","Core CPI"],["GDP","GDP"]];
-var st = {tf: "1", zoom:4, off:0, yz:1, yo:0, big:false, sig:0, autotf:false, tab:"robot", mode:"tv", pane:"how", view:"", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, robot:null, stats:"today", acct:"", bot:0, edit:false, broker:"exness", form:{password:"", server:"", platform:"mt5", lot:"0.01"}, scalp:{login:"", password:"", server:"", lot:"0.01"}, err:null};
+var st = {tf: "1", zoom:4, off:0, yz:1, yo:0, big:false, sig:0, autotf:false, tab:"robot", mode:"tv", pane:"how", view:"", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, robot:null, stats:"today", acct:"", bot:0, edit:false, broker:"exness", form:{password:"", server:"", platform:"mt5", lot:"0.01"}, scalp:{login:"", password:"", server:"", lot:"0.01"}, live:{}, period:"week", err:null};
 
 function esc(s){ return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
 function toast(m){ if (tg && tg.showAlert) { tg.showAlert(m); } else { alert(m); } }
@@ -4071,7 +4087,7 @@ setInterval(function(){
   }).catch(function(){});
 }, 2000);
 setInterval(function(){ var v = document.querySelector("video"); if (grab || (v && v.currentTime > 0 && !v.ended)) { return; }
-  if (onRobot() && !document.hidden && st.robot && !(document.activeElement && /^(INPUT|SELECT)$/.test(document.activeElement.tagName))) { loadRobot(); } }, 20000);
+  if (onRobot() && !document.hidden && st.robot && !(document.activeElement && /^(INPUT|SELECT)$/.test(document.activeElement.tagName))) { loadRobot(); if (st.tab === "robot" && st.bot) { loadStats(); } } }, 20000);
 document.addEventListener("input", function(e){
   if (e.target.id === "acct") { st.acct = e.target.value; }
   var f = e.target.getAttribute("data-f"); if (f) { st.form[f] = e.target.value; }
@@ -4403,6 +4419,46 @@ function rulesCard(d){
   return '<div class="card"><b>Strategiya qoidalari</b><ul><li>SL: ' + esc(d.rules.sl) + ' pip. TP: ' + esc(d.rules.tp) + ' pip.</li><li>Muhim USD yangiligidan 30 daqiqa oldin va keyin texnik signal yo‘q.</li><li>Kuniga 3 ta SL dan keyin texnik signal to‘xtaydi.</li><li>Bir vaqtda bitta signal.</li></ul><div class="mute small" style="margin-top:8px">Bu moliyaviy maslahat emas.</div></div>';
 }
 
+function loadStats(){
+  var n = st.bot;
+  api("/api/robot/stats", {bot: n}).then(function(r){ st.live[n] = r; if (st.tab === "robot" && st.bot === n && !grab && !/^(INPUT|SELECT)$/.test((document.activeElement || {}).tagName)) { renderRobot(); } }).catch(function(){});
+}
+function money(v){ return v === null || v === undefined ? "—" : (v > 0 ? "+" : v < 0 ? "−" : "") + "$" + Math.abs(v).toFixed(2); }
+function tone(v){ return v > 0 ? "up" : v < 0 ? "dn" : ""; }
+function hero(d, n){
+  var on = isOn(d, n), r = st.live[n], text = "Robot ulanmagan";
+  if (on) { text = r && r.open && r.open.length ? "Savdo ochiq: " + r.open[0].side + " " + money(r.open[0].profit) : "Ulangan. Kirish sharti kutilmoqda…"; }
+  var bars = ""; for (var i = 0; i < 14; i++) { bars += '<i style="animation-delay:-' + (i * 37 % 12) / 10 + 's"></i>'; }
+  return '<div class="big' + (on ? " live" : "") + '" style="--bc:' + BOTS[n].c + '">' + art(n) + '<div class="eq l">' + bars + '</div><div class="eq r">' + bars + '</div><div class="st">' + (on ? "● " : "○ ") + esc(text) + '</div></div>';
+}
+function emptyStats(r){
+  if (!r) { return '<div class="card mute">Yuklanmoqda…</div>'; }
+  if (!r.connected) { return '<div class="card mute">Bu yerda telefondan ulangan MT5 hisobingizdagi haqiqiy savdolar chiqadi. Hozircha robot ulanmagan.</div>'; }
+  if (r.failed) { return '<div class="card mute">Hisobdan ma’lumot olinmadi. Birozdan keyin qayta urinib ko‘ring.</div>'; }
+  return "";
+}
+function statsPane(n){
+  var r = st.live[n], empty = emptyStats(r), x = empty ? null : r.stats[st.period];
+  var h = '<div class="per">';
+  [["day","KUN"],["week","HAFTA"],["month","OY"],["all","1 YIL"]].forEach(function(p){ h += '<button class="chip' + (st.period === p[0] ? ' on' : '') + '" data-period="' + p[0] + '">' + p[1] + '</button>'; });
+  h += '</div>';
+  if (empty) { return h + empty; }
+  var tile = function(label, value, cls){ return '<div><span class="mute">' + label + '</span><b class="' + (cls || "") + '">' + value + '</b></div>'; };
+  return h + '<div class="tiles">' + tile("SAVDOLAR", x.count) + tile("FOYDALI YOPILGAN", x.win === null ? "—" : x.win + "%")
+    + tile("SOF NATIJA", money(x.profit), tone(x.profit)) + tile("AYLANMA", x.lots + " lot")
+    + tile("O‘RTACHA SAVDO", money(x.avg), tone(x.avg)) + tile("ENG YOMON / ENG YAXSHI", x.count ? money(x.min) + " / " + money(x.max) : "—") + '</div>'
+    + '<div class="card mute small">Raqamlar MT5 hisobingizdagi yopilgan savdolardan olinadi, komissiya bilan. O‘tgan natija kelajakdagi foydani kafolatlamaydi.</div>';
+}
+function tradesPane(n){
+  var r = st.live[n], empty = emptyStats(r);
+  if (empty) { return empty; }
+  var row = function(t, right, cls){ return '<div class="deal"><span><b class="' + (t.side === "BUY" ? "up" : "dn") + '">' + (t.side === "BUY" ? "▲" : "▼") + '</b> ' + esc(t.symbol) + ' · ' + esc(t.lot) + '</span><span class="mute">' + right + '</span><b class="' + tone(t.profit) + '">' + money(t.profit) + '</b></div>'; };
+  var h = "";
+  r.open.forEach(function(t){ h += row(t, "Savdoda…"); });
+  r.trades.forEach(function(t){ h += row(t, esc(t.time)); });
+  return h || '<div class="card mute">Hali bu robot savdosi yo‘q.</div>';
+}
+
 function renderRobot(){
   var d = st.robot, n = st.bot, term = st.tab === "terminal", key = st.tab + ":" + n + ":" + st.pane, h;
   view.className = st.view === key ? "" : "in"; st.view = key;
@@ -4410,11 +4466,15 @@ function renderRobot(){
   if (term) { terminalHome(d); return; }
   if (!n) { view.innerHTML = robotList(d); return; }
   var b = BOTS[n];
-  h = '<button class="back" data-bot="0">← ORQAGA</button><div class="big">' + art(n) + '</div><div class="card"><div class="r1"><b>' + b.name + '</b><span class="small ' + (isOn(d, n) ? "up" : "mute") + '">' + (isOn(d, n) ? "● ULANGAN" : "○ ULANMAGAN") + '</span></div><div class="mute small">' + b.sub + '</div></div><div class="seg">';
-  [["how","Ishlashi"],["connect","Ulash"]].forEach(function(p){
+  h = '<button class="back" data-bot="0">← ORQAGA</button>' + hero(d, n) + '<div class="card"><div class="r1"><b>' + b.name + '</b><span class="small ' + (isOn(d, n) ? "up" : "mute") + '">' + (isOn(d, n) ? "● ULANGAN" : "○ ULANMAGAN") + '</span></div><div class="mute small">' + b.sub + '</div></div><div class="seg">';
+  [["how","Ishlashi"],["trades","Savdolar"],["stats","Statistika"],["connect","Ulash"]].forEach(function(p){
     h += '<button class="chip' + (st.pane === p[0] ? ' on' : '') + '" data-pane="' + p[0] + '">' + p[1] + '</button>'; });
   h += '</div>';
-  if (st.pane === "how") {
+  if (st.pane === "stats") {
+    h += statsPane(n);
+  } else if (st.pane === "trades") {
+    h += tradesPane(n);
+  } else if (st.pane === "how") {
     h += (n === 1 ? signalCards(d) : '') + howCard(n) + (n === 1 ? rulesCard(d) : '') + '<div style="margin:0 14px"><button class="btn" data-pane="connect">' + b.name + ' ni ulash</button></div>';
   } else if (n === 1) {
     h += cloudCard(d.cloud, d.mt5) + mt5Card(d.mt5);
@@ -4506,16 +4566,17 @@ function render(){
 }
 
 document.addEventListener("click", function(e){
-  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry],[data-reg],[data-ea],[data-broker],[data-on],[data-off],[data-edit],[data-son],[data-soff],[data-bot],[data-pane],[data-tf],[data-sig],[data-live],[data-z],[data-mode]");
+  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry],[data-reg],[data-ea],[data-broker],[data-on],[data-off],[data-edit],[data-son],[data-soff],[data-bot],[data-pane],[data-tf],[data-sig],[data-live],[data-z],[data-mode],[data-period]");
   if (!t) { return; }
   if (t.hasAttribute("data-tab")) { setTab(t.getAttribute("data-tab")); }
-  else if (t.hasAttribute("data-bot")) { var to = parseInt(t.getAttribute("data-bot"), 10); st.pane = t.getAttribute("data-go") || (to && st.bot === 2 ? "connect" : "how"); st.bot = to; renderRobot(); window.scrollTo(0, 0); }
+  else if (t.hasAttribute("data-bot")) { var to = parseInt(t.getAttribute("data-bot"), 10); st.pane = t.getAttribute("data-go") || (to && st.bot === 2 ? "connect" : "how"); st.bot = to; renderRobot(); window.scrollTo(0, 0); if (to) { loadStats(); } }
   else if (t.hasAttribute("data-mode")) { st.mode = t.getAttribute("data-mode"); if (st.mode === "an") { st.tf = "5"; st.off = 0; st.yz = 1; st.yo = 0; } if (st.mode !== "sig" && st.sig) { st.sig = 0; st.robot = null; loading(); loadRobot(); } else { view.innerHTML = ""; renderRobot(); } }
   else if (t.hasAttribute("data-sig")) { st.mode = "sig"; st.sig = parseInt(t.getAttribute("data-sig"), 10); st.off = 0; st.yz = 1; st.yo = 0; st.autotf = true; st.robot = null; setTab("terminal"); }
   else if (t.hasAttribute("data-live")) { st.mode = "tv"; st.sig = 0; st.off = 0; st.yz = 1; st.yo = 0; st.autotf = true; loadRobot(); }
   else if (t.hasAttribute("data-z")) { var z = t.getAttribute("data-z"); if (z === "big") { st.big = !st.big; renderRobot(); } else { zoomBy(z === "in" ? 1.35 : 1 / 1.35); } }
   else if (t.hasAttribute("data-tf")) { st.off = 0; st.yz = 1; st.yo = 0; st.tf = t.getAttribute("data-tf"); if (st.mode === "tv") { view.innerHTML = ""; } renderRobot(); }
-  else if (t.hasAttribute("data-pane")) { st.pane = t.getAttribute("data-pane"); renderRobot(); }
+  else if (t.hasAttribute("data-pane")) { st.pane = t.getAttribute("data-pane"); renderRobot(); loadStats(); }
+  else if (t.hasAttribute("data-period")) { st.period = t.getAttribute("data-period"); renderRobot(); }
   else if (t.hasAttribute("data-broker")) { st.broker = t.getAttribute("data-broker"); renderRobot(); }
   else if (t.hasAttribute("data-edit")) { st.edit = t.getAttribute("data-edit") === "1"; st.acct = ""; renderRobot(); }
   else if (t.hasAttribute("data-reg")) {
@@ -4917,6 +4978,32 @@ async def api_robot(request):
         data["analysis"] = {**tahlil.verdict(m5, m15), "time": fmt_local_dt(ts) if ts else ""}
     data["rules"] = {"sl": " / ".join(map(str, SL_STEPS)), "tp": " / ".join(map(str, TP_PIPS))}
     return _api_json({"ok": True, **data})
+
+
+async def api_robot_stats(request):
+    """Foydalanuvchining o‘z MT5 hisobidagi robot savdolari."""
+    user = await _api_user(request)
+    if not user:
+        return _api_json({"ok": False, "error": "Telegram orqali oching"}, 401)
+    body = await _api_body(request)
+    tables = {"1": ("mt5_cloud", mt5_cloud.MAGIC)}
+    for n, kind in (("2", "scalp"), ("3", "razgon")):
+        tables[n] = (mt5_scalp.BOTS[kind]["table"], mt5_scalp.BOTS[kind]["magic"])
+    target = tables.get(str(body.get("bot")))
+    if not target:
+        return _api_json({"ok": False, "error": "Noto‘g‘ri so‘rov"}, 400)
+    table, magic = target
+    row = await mt5_cloud.get(DB_NAME, int(user["id"]), table) if mt5_cloud.enabled() else None
+    if not row or row["status"] != "on" or not row.get("account_id") or not row.get("region"):
+        return _api_json({"ok": True, "connected": False})
+    try:
+        data = await mt5_stats.load(row, magic, LOCAL_TZ)
+    except Exception as e:
+        log.warning("Robot statistikasi olinmadi: %s", type(e).__name__)
+        data = None
+    if data is None:
+        return _api_json({"ok": True, "connected": True, "failed": True})
+    return _api_json({"ok": True, "connected": True, **data})
 
 
 async def api_send_pdf(request):
@@ -6215,6 +6302,7 @@ async def start_web() -> web.AppRunner:
     app.router.add_post("/api/plans", api_plans)
     app.router.add_get("/api/price", api_price)
     app.router.add_post("/api/robot", api_robot)
+    app.router.add_post("/api/robot/stats", api_robot_stats)
     app.router.add_post("/api/mt5/register", api_mt5_register)
     app.router.add_post("/api/mt5/file", api_mt5_file)
     app.router.add_get("/api/mt5/signal", api_mt5_signal)
