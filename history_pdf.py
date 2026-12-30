@@ -23,6 +23,7 @@ PLAIN_NAMES = {
     "PPI": "PPI",
     "CORE_CPI": "Core CPI",
     "GDP": "GDP (YaIM)",
+    "OTHER": "Boshqa muhim yangiliklar",
 }
 
 
