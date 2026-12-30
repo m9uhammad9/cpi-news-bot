@@ -66,7 +66,7 @@ def _sell(c: list[tuple], tol: float = 0.10) -> tuple[dict | None, float | None]
                         state = "tp"
                         break
             if state != "missed":
-                return {"at": i, "zone": (H[i + 1], L[i - 1]), "entry": entry, "sl": sl, "tp": tp,
+                return {"at": i, "brk": brk, "level": low, "zone": (H[i + 1], L[i - 1]), "entry": entry, "sl": sl, "tp": tp,
                         "state": state}, wait
     return None, wait
 
@@ -77,7 +77,7 @@ def strategy(c: list[dict]) -> dict:
     buy, buy_wait = _sell([(-x["o"], -x["l"], -x["h"], -x["c"]) for x in c])
     if buy:
         lo, hi = buy["zone"]
-        buy.update(zone=(-hi, -lo), **{k: -buy[k] for k in ("entry", "sl", "tp")})
+        buy.update(zone=(-hi, -lo), **{k: -buy[k] for k in ("entry", "sl", "tp", "level")})
     found = [dict(x, side=side) for x, side in ((sell, "SELL"), (buy, "BUY")) if x]
     live = [x for x in found if x["state"] in ("wait", "open")]
     best = max(live or found, key=lambda x: x["at"], default=None)
@@ -153,6 +153,19 @@ def analyze(c: list[dict]) -> dict | None:
     return {"price": price, "trend": trend, "break": brk, "res": res, "sup": sup,
             "eqh": equal(highs, "h"), "eql": equal(lows, "l"), "fvg": gaps,
             "setup": strategy(c)}
+
+
+def lines(c: list[dict]) -> list[dict]:
+    """Trend chiziqlari: oxirgi ikki cho‘qqi va oxirgi ikki tub orqali."""
+    out = []
+    for key, pick in (("h", max), ("l", min)):
+        idx = _swings(c, key, pick)
+        if len(idx) < 2:
+            continue
+        b = idx[-1]
+        a = next((i for i in reversed(idx[:-1]) if b - i >= 12), idx[0])
+        out.append({"key": key, "a": (c[a]["t"], c[a][key]), "b": (c[b]["t"], c[b][key])})
+    return out
 
 
 def text(a: dict, when: str, stale: bool, v: dict) -> str:
