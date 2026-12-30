@@ -3973,15 +3973,14 @@ table{width:100%;border-collapse:collapse}
 .bots td:last-child{text-align:right}
 .bots tr{cursor:pointer}
 .duo{display:flex;gap:8px;margin:14px 12px;align-items:center}
-.pic{flex:1;min-width:0;height:200px;display:flex;flex-direction:column;padding:5px;border:2px solid #23262d;border-radius:16px;background:#0b0c0f;cursor:pointer}
-.pic.mid{flex:1.16;height:236px;box-shadow:0 0 18px rgba(245,197,66,.25)}
+.pic{flex:1;min-width:0;height:206px;display:flex;flex-direction:column;padding:5px;border:2px solid #3a3d45;border-radius:16px;background:#0b0c0f;cursor:pointer}
+.pic.mid{flex:1.18;height:244px;box-shadow:0 0 22px rgba(0,0,0,.8)}
 .pic span{display:block;flex:1;min-height:0;border-radius:11px;overflow:hidden}
-.pic svg,.big svg{width:100%;height:100%;display:block}
-.pic b{display:block;text-align:center;padding:7px 0 3px;font-size:14px;letter-spacing:.5px}
-.pic small{display:block;text-align:center;font-size:10px;color:#8b909c;padding-bottom:2px}
+.pic img,.big img{width:100%;height:100%;display:block;object-fit:cover;object-position:50% 0}
+.pic b{display:block;text-align:center;padding:8px 0 4px;font-size:15px;letter-spacing:.5px;color:#fff}
 .big{height:380px;margin:10px 12px;border:1px solid var(--line);border-radius:6px;overflow:hidden}
 .ava{display:block;width:60px;height:60px;border:1px solid var(--line);border-radius:6px;overflow:hidden}
-.ava svg{width:100%;height:100%}
+.ava img{width:100%;height:100%;display:block;object-fit:cover;object-position:50% 0;transform:scale(1.35);transform-origin:50% 30%}
 .two{display:flex;gap:8px;margin:10px 12px}.two .btn{margin:0}
 .back{margin:10px 12px 0;padding:8px 14px;background:transparent;border:1px solid var(--line);border-radius:4px;color:var(--text);font:inherit}
 .step{display:flex;gap:10px;border-top:1px solid var(--line);margin-top:10px;padding-top:10px}
@@ -4150,37 +4149,8 @@ var BOTS = {
   3: {name:"NITRO", sub:"XAUUSD · Razgon robot", line:"Razgon: juda yuqori xavf", tag:"RAZGON", c:"#ff5d7a", c2:"#5c0a1e", body:["#6e1730","#ffa3b5","#cf3d5e","#470e1f"]}
 };
 
-function art(n, id, face){
-  var c = BOTS[n].c, w = "w" + id, k = "k" + id, sky = "s" + id, g = "g" + id;
-  var W = 'fill="url(#' + w + ')"', K = 'fill="url(#' + k + ')"';
-  function limb(d, width, paint){ return '<path d="' + d + '" fill="none" stroke="' + paint + '" stroke-width="' + width + '" stroke-linecap="round"/>'; }
-  function joint(x, y, r){ return '<circle cx="' + x + '" cy="' + y + '" r="' + r + '" ' + K + '/><circle cx="' + x + '" cy="' + y + '" r="' + (r * .4) + '" fill="none" stroke="' + c + '" stroke-opacity=".7" stroke-width="1.2"/>'; }
-  var arm = limb("M110 118L96 178", 21, "url(#" + w + ")") + joint(95, 184, 10) + limb("M94 192L88 246", 16, "url(#" + w + ")") + limb("M87 256l-2 18M93 256l1 20M81 255l-7 14", 5, "#1b1d21") + '<circle cx="87" cy="253" r="8" ' + K + '/>';
-  var leg = limb("M135 254L128 334", 30, "url(#" + w + ")") + joint(127, 344, 14) + limb("M126 356L121 440", 23, "url(#" + w + ")") + limb("M140 352L134 432", 4, "#1b1d21") + joint(120, 448, 9) + '<path d="M106 453h30l6 17q1 8-8 8H98q-9-1-6-9z" ' + K + '/>';
-  var mirror = function(x){ return x + '<g transform="matrix(-1 0 0 1 300 0)">' + x + '</g>'; };
-  var city = "";
-  [[6,330,26],[34,356,18],[56,310,20],[214,322,22],[240,350,30],[272,300,22]].forEach(function(b){ city += '<rect x="' + b[0] + '" y="' + b[1] + '" width="' + b[2] + '" height="' + (430 - b[1]) + '" fill="#0b2a2a" opacity=".75"/>'; });
-  return '<svg class="bot" viewBox="' + (face === "bust" ? "72 8 156 230" : face ? "95 10 110 110" : "0 0 300 500") + '" preserveAspectRatio="xMidYMid ' + (face ? "slice" : "meet") + '" aria-hidden="true"><defs>'
-    + '<linearGradient id="' + w + '" gradientUnits="userSpaceOnUse" x1="70" y1="0" x2="235" y2="0"><stop offset="0" stop-color="' + BOTS[n].body[0] + '"/><stop offset=".3" stop-color="' + BOTS[n].body[1] + '"/><stop offset=".62" stop-color="' + BOTS[n].body[2] + '"/><stop offset="1" stop-color="' + BOTS[n].body[3] + '"/></linearGradient>'
-    + '<linearGradient id="' + k + '" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4a4f58"/><stop offset=".4" stop-color="#15171b"/><stop offset="1" stop-color="#050607"/></linearGradient>'
-    + '<linearGradient id="' + sky + '" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#05100f"/><stop offset=".8" stop-color="#123c38"/><stop offset="1" stop-color="#071413"/></linearGradient>'
-    + '<radialGradient id="' + g + '"><stop offset="0" stop-color="' + c + '" stop-opacity=".35"/><stop offset="1" stop-color="' + c + '" stop-opacity="0"/></radialGradient></defs>'
-    + '<rect x="-300" y="-20" width="900" height="560" fill="url(#' + sky + ')"/>' + city
-    + '<path d="M-300 70L60 8H240L600 70M60 8V430M240 8V430M8 40V440M292 40V440M-300 190H600M-300 310H600" stroke="#9adfd0" stroke-opacity=".13" stroke-width="3" fill="none"/>'
-    + '<circle cx="150" cy="190" r="170" fill="url(#' + g + ')"/>'
-    + '<path d="M62 462h176l26 24H36z" fill="' + c + '" fill-opacity=".14" stroke="' + c + '" stroke-opacity=".6"/><path d="M36 486h228v9H36z" fill="' + c + '" fill-opacity=".28"/>'
-    + mirror(leg)
-    + '<path d="M122 204h56l8 36-20 26h-32l-20-26z" ' + K + '/>' + mirror(joint(133, 248, 14))
-    + '<rect x="141" y="76" width="18" height="24" ' + K + '/>'
-    + '<path d="M113 100q37-13 74 0l5 34-18 44q-24 9-48 0l-18-44z" ' + W + '/>'
-    + '<path d="M128 96q22 12 44 0l-6 15h-32zM132 164q18 8 36 0l-4 46h-28z" ' + K + '/><path d="M136 182h28M137 193h26" stroke="#555c66" stroke-width="2"/>'
-    + '<text x="150" y="132" text-anchor="middle" font-family="monospace" font-size="9" font-weight="700" fill="#2a2f36" letter-spacing="1">' + BOTS[n].name + '</text>'
-    + '<circle cx="150" cy="147" r="4" fill="' + c + '"/>'
-    + mirror(arm) + mirror(joint(112, 112, 16))
-    + '<path d="M150 20c-20 0-30 14-29 33 1 17 14 32 29 32s28-15 29-32c1-19-9-33-29-33z" ' + K + '/>'
-    + '<path d="M132 34q8-9 20-9" stroke="#fff" stroke-opacity=".45" stroke-width="3" fill="none" stroke-linecap="round"/>'
-    + (n !== 2 ? '<path d="M131 53h38" stroke="' + c + '" stroke-width="3" stroke-linecap="round"/>' : '<path d="M132 49l18 8 18-8" stroke="' + c + '" stroke-width="3" fill="none" stroke-linecap="round"/>')
-    + '</svg>';
+function art(n, face){
+  return '<img class="bot' + (face ? ' face' : '') + '" src="/video/' + BOTS[n].name.toLowerCase() + '.jpg?v=2" alt="" draggable="false">';
 }
 
 function hhmm(t){ var x = new Date(t * 1000); return ("0" + x.getHours()).slice(-2) + ":" + ("0" + x.getMinutes()).slice(-2); }
@@ -4404,10 +4374,10 @@ function robotHome(d){
 
 function robotList(d){
   var h = '<div class="duo">';
-  [2, 1, 3].forEach(function(n){ h += '<div class="pic' + (n === 1 ? ' mid' : '') + '" data-bot="' + n + '" style="border-color:' + BOTS[n].c + '55"><span>' + art(n, "p" + n, "bust") + '</span><b style="color:' + BOTS[n].c + '">' + BOTS[n].name + '</b><small>' + BOTS[n].tag + '</small></div>'; });
+  [2, 1, 3].forEach(function(n){ h += '<div class="pic' + (n === 1 ? ' mid' : '') + '" data-bot="' + n + '"><span>' + art(n) + '</span><b>' + BOTS[n].name + '</b></div>'; });
   h += '</div><div class="card"><div class="r1"><b>ROBOTLAR</b><span class="mute small">HOLAT</span></div><table class="bots" style="margin-top:8px">';
   [1, 2, 3].forEach(function(n){ var b = BOTS[n];
-    h += '<tr data-bot="' + n + '"><td style="width:74px"><span class="ava">' + art(n, "a" + n, true) + '</span></td><td><b>' + b.name + '</b><div class="mute small">' + b.line + '</div></td><td class="small">' + (isOn(d, n) ? '<span class="up">● ULANGAN</span>' : '<span class="mute">○ ULANMAGAN</span>') + ' ›</td></tr>'; });
+    h += '<tr data-bot="' + n + '"><td style="width:74px"><span class="ava">' + art(n, true) + '</span></td><td><b>' + b.name + '</b><div class="mute small">' + b.line + '</div></td><td class="small">' + (isOn(d, n) ? '<span class="up">● ULANGAN</span>' : '<span class="mute">○ ULANMAGAN</span>') + ' ›</td></tr>'; });
   h += '</table></div><div class="two"><button class="btn" data-bot="1" data-go="connect">Ulash</button><button class="btn ghost" data-bot="1" data-go="results">Natijalar</button></div>';
   h += '<div class="head" style="padding:8px 14px 0"><b>AURUM · 30 KUN</b></div>' + statGrid(d.stats.month);
   return h + '<div class="card"><b>VIDEO: HISOBNI ULASH</b><video controls playsinline preload="metadata" poster="/video/ulash.jpg?v=6" src="/video/ulash.mp4?v=6" style="width:100%;margin-top:12px;border-radius:4px;background:#000"></video></div>'
@@ -4452,7 +4422,7 @@ function renderRobot(){
   document.body.classList.toggle("term", !n);
   if (!n) { robotHome(d); return; }
   var b = BOTS[n];
-  h = '<button class="back" data-bot="0">← ORQAGA</button><div class="big">' + art(n, "t" + n) + '</div><div class="card"><div class="r1"><b>' + b.name + '</b><span class="small ' + (isOn(d, n) ? "up" : "mute") + '">' + (isOn(d, n) ? "● ULANGAN" : "○ ULANMAGAN") + '</span></div><div class="mute small">' + b.sub + '</div></div><div class="seg">';
+  h = '<button class="back" data-bot="0">← ORQAGA</button><div class="big">' + art(n) + '</div><div class="card"><div class="r1"><b>' + b.name + '</b><span class="small ' + (isOn(d, n) ? "up" : "mute") + '">' + (isOn(d, n) ? "● ULANGAN" : "○ ULANMAGAN") + '</span></div><div class="mute small">' + b.sub + '</div></div><div class="seg">';
   (n === 1 ? [["how","Ishlashi"],["connect","Ulash"],["results","Natijalar"]] : [["how","Ishlashi"],["connect","Ulash"]]).forEach(function(p){
     h += '<button class="chip' + (st.pane === p[0] ? ' on' : '') + '" data-pane="' + p[0] + '">' + p[1] + '</button>'; });
   h += '</div>';
@@ -5385,7 +5355,7 @@ MEDIA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "media")
 
 async def media_file(request):
     name = request.match_info["name"]
-    if name not in ("ulash.mp4", "ulash.jpg"):
+    if name not in ("ulash.mp4", "ulash.jpg", "volt.jpg", "aurum.jpg", "nitro.jpg"):
         raise web.HTTPNotFound()
     return web.FileResponse(os.path.join(MEDIA_DIR, name))
 
