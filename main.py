@@ -4247,16 +4247,33 @@ function chartSvg(d){
   h += '<clipPath id="plot"><rect x="0" y="' + T + '" width="' + pw + '" height="' + ph + '"/></clipPath><g clip-path="url(#plot)">';
   // pozitsiya qutisi: signal yoki tahlil savdosi
   var pos = sg ? {side: sg.side, entry: sg.entry, sl: sg.sl, tp: sg.tp3 !== null ? sg.tp3 : sg.tp2 !== null ? sg.tp2 : sg.tp1, tp1: sg.tp1, open: sg.open, t: sg.t}
-    : tr ? {side: tr.side, entry: tr.entry, sl: tr.sl, tp: tr.tp, tp1: tr.tp, open: tr.state === "open", t: null} : null;
+    : tr ? {side: tr.side, entry: tr.entry, sl: tr.sl, tp: tr.tp, tp1: tr.tp, open: tr.state === "open", t: tr.t} : null;
   var at = -1, x0 = null;
-  if (pos && pos.t === null) { x0 = Math.min((v.length - 1) * step, pw - 90); }
-  else if (pos && pos.t < v[v.length - 1][0] + st.tf * 60) { v.forEach(function(c, i){ if (c[0] <= pos.t) { at = i; } }); x0 = at < 0 ? 0 : (at + .5) * step; }
+  if (pos && pos.t < v[v.length - 1][0] + st.tf * 60) { v.forEach(function(c, i){ if (c[0] <= pos.t) { at = i; } }); x0 = at < 0 ? 0 : (at + .5) * step; }
   if (x0 !== null) {
     var band = function(a, b, col, o){ h += '<rect x="' + x0.toFixed(1) + '" y="' + y(Math.max(a, b)) + '" width="' + Math.max(pw - x0, 0).toFixed(1) + '" height="' + Math.abs(y(a) - y(b)).toFixed(1) + '" fill="' + col + '" fill-opacity="' + o + '" stroke="' + col + '" stroke-opacity=".75"/>'; };
     band(pos.entry, pos.tp, "#00e08a", .16); band(pos.entry, pos.sl, "#ff5d5d", .18);
     if (pos.open && !past(d)) { var now = all[all.length - 1][4], win = (now - pos.entry) * (pos.side === "BUY" ? 1 : -1) >= 0;
       band(pos.entry, win ? (pos.side === "BUY" ? Math.min(now, pos.tp) : Math.max(now, pos.tp)) : (pos.side === "BUY" ? Math.max(now, pos.sl) : Math.min(now, pos.sl)), win ? "#00e08a" : "#ff5d5d", .3); }
     if (sg && sg.zone_lo !== null && sg.zone_hi !== null) { h += '<rect x="' + x0.toFixed(1) + '" y="' + y(sg.zone_hi) + '" width="' + Math.max(pw - x0, 0).toFixed(1) + '" height="' + Math.abs(y(sg.zone_lo) - y(sg.zone_hi)).toFixed(1) + '" fill="#e6f4ee" fill-opacity=".14"/>'; }
+  }
+  // tahlil: trend chiziqlari va tasdiq joyi (vaqt bo‘yicha joylanadi)
+  var trend = "";
+  if (st.mode === "an" && d.analysis) {
+    var xAt = function(t){ var i = 0; while (i < all.length - 1 && all[i + 1][0] <= t) { i++; } return (i - (end - v.length) + .5) * step; };
+    (d.analysis.lines || []).forEach(function(l){
+      var x1 = xAt(l.a[0]), x2 = xAt(l.b[0]); if (x2 - x1 < 1) { return; }
+      var k = (l.b[1] - l.a[1]) / (x2 - x1), p2 = l.b[1] + k * (pw - x2), col = l.key === "h" ? "#ffb020" : "#38bdf8";
+      trend += '<path d="M' + x1.toFixed(1) + ' ' + y(l.a[1]) + 'L' + pw + ' ' + y(p2) + '" stroke="' + col + '" stroke-width="2" fill="none"/>'
+        + '<circle cx="' + x1.toFixed(1) + '" cy="' + y(l.a[1]) + '" r="3.5" fill="' + col + '"/><circle cx="' + x2.toFixed(1) + '" cy="' + y(l.b[1]) + '" r="3.5" fill="' + col + '"/>';
+    });
+    if (tr) {
+      var cx = xAt(tr.t + 300 - st.tf * 60), ly = y(tr.level), up = tr.side === "BUY", tx = Math.max(46, Math.min(pw - 46, cx)), ty = +ly + (up ? -28 : 12);
+      trend += '<path d="M' + Math.max(0, cx - 70).toFixed(1) + ' ' + ly + 'H' + cx.toFixed(1) + '" stroke="#fff" stroke-width="1.5" stroke-dasharray="4 3"/>'
+        + '<circle cx="' + cx.toFixed(1) + '" cy="' + ly + '" r="6" fill="none" stroke="#ffd23f" stroke-width="2.5"/>'
+        + '<rect x="' + (tx - 43).toFixed(1) + '" y="' + ty.toFixed(1) + '" width="86" height="17" rx="5" fill="#ffd23f"/>'
+        + '<text x="' + tx.toFixed(1) + '" y="' + (ty + 12).toFixed(1) + '" text-anchor="middle" fill="#1a1400" font-weight="700">' + tr.side + ' TASDIQ</text>';
+    }
   }
   var times = "", last = -99, gap = [5, 10, 15, 30, 60, 120, 240, 480].filter(function(m){ return m >= st.tf && m / st.tf * step >= 48; })[0] || 960;
   v.forEach(function(c, i){
@@ -4273,7 +4290,7 @@ function chartSvg(d){
   lv.forEach(function(x){ h += '<path d="M0 ' + y(x[1]) + 'H' + pw + '" stroke="' + x[2] + '" stroke-dasharray="5 4"/>';
     var ty = +y(x[1]) - 3; if (used.some(function(u){ return Math.abs(u - ty) < 10; })) { return; } used.push(ty);
     h += '<text class="lv" x="3" y="' + ty + '" fill="' + x[2] + '">' + x[0] + ' ' + x[1].toFixed(2) + '</text>'; });
-  if (x0 !== null) {
+  if (x0 !== null && st.mode !== "an") {
     var buy = pos.side === "BUY", ac = buy ? "#00e08a" : "#ff5d5d", ax = Math.max(8, x0), ay = +y(pos.entry), dir = buy ? 1 : -1;
     var bx = Math.max(2, Math.min(pw - 92, ax - 45)), by = Math.max(T + 2, Math.min(T + ph - 50, ay + (buy ? 14 : -62)));
     h += '<path d="M' + ax.toFixed(1) + ' ' + ay + 'l-7 ' + (dir * 15) + 'h14z" fill="' + ac + '"/><circle cx="' + ax.toFixed(1) + '" cy="' + ay + '" r="3" fill="#fff"/>'
@@ -4281,6 +4298,7 @@ function chartSvg(d){
       + '<g fill="#04120c" text-anchor="middle" font-weight="700"><text x="' + (bx + 45).toFixed(1) + '" y="' + (by + 17).toFixed(1) + '" style="font-size:14px">' + pos.side + '</text>'
       + '<text x="' + (bx + 45).toFixed(1) + '" y="' + (by + 31).toFixed(1) + '">TP: ' + pos.tp1.toFixed(2) + '</text><text x="' + (bx + 45).toFixed(1) + '" y="' + (by + 43).toFixed(1) + '">SL: ' + pos.sl.toFixed(2) + '</text></g>';
   }
+  h += trend;
   var c = v[v.length - 1], col = c[4] >= c[1] ? "#26a69a" : "#ef5350";
   h += '</g>' + times;
   var tags = [py, cy];
@@ -4700,6 +4718,7 @@ if (!INIT) {
   view.innerHTML = '<div class="card"><b>Telegram ichida oching</b><p class="mute">Bu sahifa faqat Telegram bot ichida ishlaydi. Botda 💎 Obuna tugmasini bosing.</p></div>';
 } else {
   st.sig = parseInt(new URLSearchParams(window.location.search).get("signal"), 10) || 0; st.autotf = true; if (st.sig) { st.mode = "sig"; }
+  if (new URLSearchParams(window.location.search).get("mode") === "an") { st.mode = "an"; st.tf = "5"; st.off = -14; }
   var want = new URLSearchParams(window.location.search).get("tab") || (st.sig ? "terminal" : "");
   if (want === "referral") { want = "profile"; }
   setTab(want === "terminal" || want === "plans" || want === "history" || want === "profile" ? want : "robot");
@@ -5047,9 +5066,16 @@ async def api_robot(request):
     data["candles"] = await chart_candles(end=end)
     data["market_closed"] = not market_open(utc_now())
     if int(user["id"]) in ADMIN_IDS:  # tahlil hozircha faqat adminga
-        _, m5, ts = await load_analysis(5)
+        candles, m5, ts = await load_analysis(5)
         _, m15, _ = await load_analysis(15)
-        data["analysis"] = {**tahlil.verdict(m5, m15), "time": fmt_local_dt(ts) if ts else ""}
+        verdict = tahlil.verdict(m5, m15)
+        if verdict["trade"]:
+            verdict["trade"] = {**verdict["trade"], "t": _epoch(candles[verdict["trade"]["brk"]]["t"])}
+        data["analysis"] = {
+            **verdict,
+            "time": fmt_local_dt(ts) if ts else "",
+            "lines": [{"key": x["key"], "a": [_epoch(x["a"][0]), x["a"][1]], "b": [_epoch(x["b"][0]), x["b"][1]]} for x in tahlil.lines(candles)],
+        }
     data["rules"] = {"sl": "zona ortida", "tp": "SL ning 2 barobari"}
     return _api_json({"ok": True, **data})
 
@@ -5357,6 +5383,44 @@ async def load_analysis(tf: int = 5) -> tuple:
         rows.append(tuple(live[k] for k in ("ts", "o", "h", "l", "c")))
     candles = tahlil.resample(rows, tf)[-96:]
     return candles, tahlil.analyze(candles), rows[-1][0] if rows else None
+
+
+def _epoch(t: datetime) -> int:
+    return int(t.replace(tzinfo=timezone.utc).timestamp())
+
+
+async def analysis_alert():
+    """Tahlilda yangi tasdiq chiqsa, faqat adminga xabar. Bu signal emas."""
+    candles, m5, ts = await load_analysis(5)
+    if not ts or not market_open(utc_now()) or utc_now() - _parse_ts(ts) > timedelta(minutes=5):
+        return
+    trade = tahlil.verdict(m5, (await load_analysis(15))[1])["trade"]
+    if not trade or trade["state"] not in ("wait", "open"):
+        return
+    key = f"{trade['side']}:{_epoch(candles[trade['brk']]['t'])}"
+    sent = (await get_setting("analysis_alerts") or "").split(",")
+    if key in sent:
+        return
+    await set_setting("analysis_alerts", ",".join([*sent[-30:], key]))
+    kb = None
+    if WEBAPP_URL:
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+            text="📐 Terminalga kirish", web_app=WebAppInfo(url=WEBAPP_URL + "?tab=terminal&mode=an"))]])
+    for admin in ADMIN_IDS:
+        try:
+            await bot.send_message(
+                admin, f"🔔 Admin, terminalga kiring. Tahlilda {trade['side']} tasdig‘i chiqdi (M5).", reply_markup=kb)
+        except Exception as e:
+            log.warning("Tahlil xabari yuborilmadi: %s", type(e).__name__)
+
+
+async def analysis_loop():
+    while True:
+        await asyncio.sleep(60)
+        try:
+            await analysis_alert()
+        except Exception:
+            log.exception("Tahlil kuzatuvi xatosi")
 
 
 async def send_analysis(target: Message):
@@ -6392,6 +6456,7 @@ async def main():
     _spawn(cloud_loop())
     _spawn(channel_loop())
     _spawn(scalp_loop())
+    _spawn(analysis_loop())
     register_support_handlers(
         dp=dp,
         bot=bot,
