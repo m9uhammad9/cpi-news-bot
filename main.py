@@ -4167,14 +4167,14 @@ function scalpCard(c, kind){
     + '<input data-s="login" inputmode="numeric" maxlength="12" placeholder="Hisob raqami" value="' + esc(st.scalp.login) + '"' + inp + '>'
     + '<input data-s="server" autocapitalize="off" placeholder="Server nomi" value="' + esc(st.scalp.server) + '"' + inp + '>'
     + '<input data-s="password" type="password" autocomplete="off" placeholder="Savdo paroli" value="' + esc(st.scalp.password) + '"' + inp + '>'
-    + (kind === "razgon" ? '<div class="mute small" style="margin-top:8px">Lotni robot o‘zi hisoblaydi: har savdoda mablag‘ning 25% i xavfda.</div>' : '<input data-s="lot" inputmode="decimal" placeholder="Lot" value="' + esc(st.scalp.lot) + '"' + inp + '>')
+    + (kind === "razgon" ? '<div class="mute small" style="margin-top:8px">Lotni robot o‘zi hisoblaydi: har savdoda butun mablag‘ xavfda.</div>' : '<input data-s="lot" inputmode="decimal" placeholder="Lot" value="' + esc(st.scalp.lot) + '"' + inp + '>')
     + '<button class="btn" data-son="' + kind + '">⚡ ' + name + ' ni ulash</button>'
     + '<div class="dn small" style="margin-top:8px">' + RISK[kind] + '</div></div>';
 }
 
 var RISK = {
   scalp: "Sinovda (2024–2026 narxlari, M1) bu sxema zarar qilgan. Foyda kafolatlanmaydi.",
-  razgon: "Juda xavfli. Trend usulining 2024–2026 narxlaridagi sinovida (25% xavf) 100$ haftalarning 4% ida 500$ ga yetgan, 48% ida yarmidan ko‘pi yo‘qolgan. Uzoq muddatda hisob deyarli bo‘shagan."
+  razgon: "To‘liq razgon: bitta zararli savdo butun balansni yo‘qotadi. Trend usuli sinovda savdolarning uchdan ikki qismida zarar qilgan."
 };
 
 function mt5Card(m){
@@ -4202,7 +4202,7 @@ function mt5Card(m){
 var HOW = {
   1: ["Bot oltinning 15 daqiqalik grafigida narx oldingi cho‘qqi yoki tubni yorib o‘tishini kuzatadi.", "Harakat boshlangan joy zona deb belgilanadi va narx shu zonaga qaytishi kutiladi.", "Zonada 1 daqiqalik grafik kerakli tomonga burilsa signal chiqadi va ulangan hisobingizda savdo SL va TP bilan ochiladi.", "SL zona ortida turadi, TP1 esa SL masofasining 2 barobari.", "Savdo TP1, SL yoki 3 kun tugashi bilan yopiladi. Keyin robot keyingi signalni kutadi.", "Telefondan ulangan robot: mablag‘ bir kunda 5% kamaysa, ertagacha yangi savdo ochmaydi."],
   2: ["VOLT alohida hisobingizda M1 grafikni kuzatadi.", "Narx ikki marta bir cho‘qqiga (yoki tubga) chiqib, keyin yorib o‘tishini kutadi: bu likvidlik yig‘ilishi.", "Qolgan bo‘shliqqa (FVG) narx qaytganda savdo ochadi. SL cho‘qqi ortida, TP undan 2 baravar uzoq.", "Kuniga 30 tagacha savdo. Ketma-ket 3 zarardan keyin 30 daqiqa dam oladi. Mablag‘ 5% kamaysa, ertagacha to‘xtaydi.", "Dushanba–juma 12:00–01:00 (Toshkent), muhim yangilik paytida kirmaydi."],
-  3: ["NITRO alohida hisobingizda M5 grafikni kuzatadi.", "Cho‘qqi va tublardan trend chizig‘i tortadi. M5 sham chiziqni yorib yopilsa, savdo ochadi. SL oxirgi 10 sham ortida, TP undan 2 baravar uzoq.", "Lotni o‘zi hisoblaydi: har savdoda mablag‘ning 25% ini xavfga qo‘yadi (eng kichik lot 0.01).", "Kuniga 10 tagacha savdo. Ketma-ket 3 zarardan keyin 30 daqiqa dam oladi. Mablag‘ 50% kamaysa, ertagacha to‘xtaydi.", "Bir necha zarar hisobni deyarli bo‘shatishi mumkin."]
+  3: ["NITRO alohida hisobingizda M5 grafikni kuzatadi.", "Cho‘qqi va tublardan trend chizig‘i tortadi. M5 sham chiziqni yorib yopilsa, savdo ochadi. SL oxirgi 10 sham ortida, TP undan 2 baravar uzoq.", "To‘liq razgon: lotni butun mablag‘ bo‘yicha hisoblaydi (eng kichik lot 0.01).", "Kuniga 10 tagacha savdo. Ketma-ket 3 zarardan keyin 30 daqiqa dam oladi. Kunlik zarar chegarasi yo‘q.", "Bitta zarar hisobni butunlay bo‘shatadi."]
 };
 var BOTS = {
   1: {name:"AURUM", sub:"XAUUSD · Barqaror robot", line:"Barqaror: bitta aniq savdo", tag:"BARQAROR", c:"#f5c542", c2:"#4a3a06", body:["#6b5410","#ffe58a","#d4a728","#4d3b08"]},

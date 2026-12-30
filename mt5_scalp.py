@@ -19,8 +19,8 @@ BOTS = {
     # risk: har savdoda mablag'ning qancha qismi (None bo'lsa foydalanuvchi loti)
     "scalp": {"name": "VOLT", "table": "mt5_scalp", "magic": 20261225, "tf": 1, "risk": None,
               "day_loss": 0.05, "max_trades": 30, "max_lot": 0.10},
-    "razgon": {"name": "NITRO", "table": "mt5_razgon", "magic": 20261226, "tf": 5, "risk": 0.25,
-               "day_loss": 0.50, "max_trades": 10, "max_lot": 1.0},
+    "razgon": {"name": "NITRO", "table": "mt5_razgon", "magic": 20261226, "tf": 5, "risk": 1.0,  # to'liq razgon: SL da butun mablag' ketadi
+               "day_loss": 1.0, "max_trades": 10, "max_lot": 50.0},
 }
 MIN_SL = 0.50  # $: bundan yaqin SL spred ichida qoladi
 MAX_SPREAD = 0.30
