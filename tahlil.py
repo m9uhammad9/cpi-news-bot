@@ -156,15 +156,44 @@ def analyze(c: list[dict]) -> dict | None:
 
 
 def lines(c: list[dict]) -> list[dict]:
-    """Trend chiziqlari: oxirgi ikki cho‘qqi va oxirgi ikki tub orqali."""
+    """Trend chiziqlari: cho‘qqilardan (qarshilik) va tublardan (tayanch).
+
+    Chiziq shamlarni kesmaydi, eng ko‘p burilish nuqtasiga tegadi. Yopilish bilan
+    yorib o‘tilgan bo‘lsa, o‘sha shamda tugaydi. Mos chiziq bo‘lmasa, chizilmaydi.
+    """
+    if len(c) < 30:
+        return []
+    last = len(c) - 2  # oxirgi sham hali yopilmagan
+    tol = 0.25 * sum(x["h"] - x["l"] for x in c[-30:]) / 30
     out = []
-    for key, pick in (("h", max), ("l", min)):
-        idx = _swings(c, key, pick)
-        if len(idx) < 2:
-            continue
-        b = idx[-1]
-        a = next((i for i in reversed(idx[:-1]) if b - i >= 12), idx[0])
-        out.append({"key": key, "a": (c[a]["t"], c[a][key]), "b": (c[b]["t"], c[b][key])})
+    for key, sg, pick in (("h", 1, max), ("l", -1, min)):
+        swings = [i for i in range(3, len(c) - 3) if c[i][key] == pick(x[key] for x in c[i - 3:i + 4])]
+        best = None
+        for n, a in enumerate(swings):
+            for b in swings[n + 1:]:
+                if b - a < 10 or b < last - 40:  # ikkinchi nuqta yaqinda bo‘lsin
+                    continue
+                k = (c[b][key] - c[a][key]) / (b - a)
+
+                def at(i):
+                    return c[a][key] + k * (i - a)
+
+                if any(sg * (c[i][key] - at(i)) > tol for i in range(a, b + 1)):
+                    continue
+                brk = next((i for i in range(b + 1, last + 1) if sg * (c[i]["c"] - at(i)) > tol), None)
+                if brk is not None and last - brk > 20:  # eskirgan chiziq
+                    continue
+                touches = [i for i in swings if i >= a and (brk is None or i < brk) and abs(c[i][key] - at(i)) <= tol]
+                gap = abs(at(last) - c[last]["c"]) / tol
+                if brk is None and gap > 14:  # narxdan juda uzoq
+                    continue
+                score = (len(touches), brk is None, -gap, b - a)
+                if best is None or score > best[0]:
+                    end = brk if brk is not None else len(c) - 1
+                    best = (score, {"key": key, "a": (c[a]["t"], c[a][key]), "end": (c[end]["t"], at(end)),
+                                    "touch": [(c[i]["t"], c[i][key]) for i in touches], "broken": brk is not None})
+        if best:
+            out.append(best[1])
     return out
 
 

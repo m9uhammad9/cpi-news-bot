@@ -4261,11 +4261,14 @@ function chartSvg(d){
   var trend = "";
   if (st.mode === "an" && d.analysis) {
     var xAt = function(t){ var i = 0; while (i < all.length - 1 && all[i + 1][0] <= t) { i++; } return (i - (end - v.length) + .5) * step; };
-    (d.analysis.lines || []).forEach(function(l){
-      var x1 = xAt(l.a[0]), x2 = xAt(l.b[0]); if (x2 - x1 < 1) { return; }
-      var k = (l.b[1] - l.a[1]) / (x2 - x1), p2 = l.b[1] + k * (pw - x2), col = l.key === "h" ? "#ffb020" : "#38bdf8";
-      trend += '<path d="M' + x1.toFixed(1) + ' ' + y(l.a[1]) + 'L' + pw + ' ' + y(p2) + '" stroke="' + col + '" stroke-width="2" fill="none"/>'
-        + '<circle cx="' + x1.toFixed(1) + '" cy="' + y(l.a[1]) + '" r="3.5" fill="' + col + '"/><circle cx="' + x2.toFixed(1) + '" cy="' + y(l.b[1]) + '" r="3.5" fill="' + col + '"/>';
+    ((d.analysis.lines || {})[st.tf] || []).forEach(function(l){
+      var x1 = xAt(l.a[0]), x2 = xAt(l.end[0]); if (x2 - x1 < 1) { return; }
+      var top = l.key === "h", col = top ? "#ffb020" : "#38bdf8";
+      trend += '<path d="M' + x1.toFixed(1) + ' ' + y(l.a[1]) + 'L' + x2.toFixed(1) + ' ' + y(l.end[1]) + '" stroke="' + col + '" stroke-width="2" fill="none"/>';
+      l.touch.forEach(function(p){ trend += '<circle cx="' + xAt(p[0]).toFixed(1) + '" cy="' + y(p[1]) + '" r="3.5" fill="' + col + '"/>'; });
+      if (l.broken) { trend += '<circle cx="' + x2.toFixed(1) + '" cy="' + y(l.end[1]) + '" r="5" fill="none" stroke="' + col + '" stroke-width="2"/>'; }
+      var name = (top ? "Qarshilik" : "Tayanch") + (l.broken ? " yorildi" : "");
+      trend += '<text class="lv" x="' + Math.max(48, Math.min(pw - 48, x2)).toFixed(1) + '" y="' + (+y(l.end[1]) + (top ? -9 : 17)).toFixed(1) + '" text-anchor="middle" fill="' + col + '">' + name + '</text>';
     });
     if (tr) {
       var cx = xAt(tr.t + 300 - st.tf * 60), ly = y(tr.level), up = tr.side === "BUY", tx = Math.max(46, Math.min(pw - 46, cx)), ty = +ly + (up ? -28 : 12);
@@ -5074,7 +5077,7 @@ async def api_robot(request):
         data["analysis"] = {
             **verdict,
             "time": fmt_local_dt(ts) if ts else "",
-            "lines": [{"key": x["key"], "a": [_epoch(x["a"][0]), x["a"][1]], "b": [_epoch(x["b"][0]), x["b"][1]]} for x in tahlil.lines(candles)],
+            "lines": {str(tf): trend_lines((await load_analysis(tf))[0]) for tf in (1, 5, 15)},
         }
     data["rules"] = {"sl": "zona ortida", "tp": "SL ning 2 barobari"}
     return _api_json({"ok": True, **data})
@@ -5387,6 +5390,14 @@ async def load_analysis(tf: int = 5) -> tuple:
 
 def _epoch(t: datetime) -> int:
     return int(t.replace(tzinfo=timezone.utc).timestamp())
+
+
+def trend_lines(candles: list[dict]) -> list[dict]:
+    def point(p):
+        return [_epoch(p[0]), round(p[1], 2)]
+
+    return [{"key": x["key"], "broken": x["broken"], "a": point(x["a"]), "end": point(x["end"]),
+             "touch": [point(p) for p in x["touch"]]} for x in tahlil.lines(candles)]
 
 
 async def analysis_alert():
