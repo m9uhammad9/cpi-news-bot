@@ -90,6 +90,7 @@ TRADE_START_UTC = int(os.getenv("TRADE_START_UTC", "7")) % 24
 TRADE_END_UTC = int(os.getenv("TRADE_END_UTC", "20")) % 24
 NEWS_LEAD_MIN = int(os.getenv("NEWS_LEAD_MIN", "5"))
 NEWS_BLACKOUT_MIN = int(os.getenv("NEWS_BLACKOUT_MIN", "30"))
+NEWS_REMIND_MIN = int(os.getenv("NEWS_REMIND_MIN", "30"))
 MAX_SL_PER_DAY = int(os.getenv("MAX_SL_PER_DAY", "3"))
 MILESTONE_50_PIPS = float(os.getenv("MILESTONE_50_PIPS", "50"))
 BE_ARM_PIPS = float(os.getenv("BE_ARM_PIPS", "40"))
@@ -2022,6 +2023,32 @@ async def send_news_signal(code: str, when_utc: datetime):
         )
 
 
+async def news_reminders():
+    """Har bir muhim USD voqeasi (FOMC bayonnomasi ham) oldidan bir marta eslatma."""
+    events, _ = await get_calendar()
+    now = utc_now()
+    due: dict = {}
+    for e in events:
+        if e["cur"] == "USD" and e["impact"] == "high" and 0 < (e["when"] - now).total_seconds() <= NEWS_REMIND_MIN * 60:
+            due.setdefault(e["when"], []).append(e["title"])
+    if not due:
+        return
+    sent = (await get_setting("news_reminded") or "").split(",")
+    for when, titles in due.items():
+        key = str(int(when.timestamp()))
+        if key in sent:
+            continue
+        sent.append(key)
+        await set_setting("news_reminded", ",".join(sent[-40:]))
+        left = max(1, round((when - now).total_seconds() / 60))
+        await dispatch(
+            f"⏰ <b>{left} daqiqadan keyin muhim yangilik</b> · {when.astimezone(LOCAL_TZ):%H:%M}\n"
+            + "\n".join(f"🔴 {html.escape(x)}" for x in titles)
+            + "\n\nNarx keskin sakrashi mumkin. Ochiq savdoda SL turganini tekshiring yoki yangilikdan oldin yoping.",
+            "news",
+        )
+
+
 async def news_tick() -> list[int]:
     now = utc_now()
     horizon = (now + timedelta(minutes=NEWS_LEAD_MIN)).strftime(TS_FMT)
@@ -2061,6 +2088,7 @@ async def news_loop():
         try:
             await get_calendar()
             await news_tick()
+            await news_reminders()
             await record_reactions()
             await subs_tick()
             await feed_watchdog()
@@ -3045,7 +3073,7 @@ BACKFILL_YEARS = 5
 FRED_CALENDAR_URL = "https://fred.stlouisfed.org/releases/calendar"
 
 
-def parse_calendar(page: str) -> list[str]:
+def parse_fred_dates(page: str) -> list[str]:
     found = re.findall(r"(?:Monday|Tuesday|Wednesday|Thursday|Friday) ([A-Z][a-z]+ \d{2}, \d{4})", page)
     return [datetime.strptime(d, "%B %d, %Y").strftime("%Y-%m-%d") for d in found]
 
@@ -3103,7 +3131,7 @@ async def release_times() -> list[tuple[str, datetime]]:
                     # Kalitsiz ochiq taqvim: FRED uni faqat 2025-yildan beri ko'rsatadi
                     params = {"rid": rid, "vs": first.strftime("%Y-%m-%d"), "ve": now.strftime("%Y-%m-%d")}
                     async with session.get(FRED_CALENDAR_URL, params=params) as r:
-                        days = parse_calendar(await r.text())
+                        days = parse_fred_dates(await r.text())
                     async with session.get(ALFRED_URL, params={"seid": ALFRED_SERIES[code]}) as r:
                         days += parse_vintages(await r.text(), first.strftime("%Y-%m-%d"), "2025-01-01")
                 days = one_per_release(days)
@@ -4419,7 +4447,7 @@ function analysisBox(a){
   var t = a.trade, h = '<div class="sigbox"><div class="mute small">Xulosa (M5 bo‘yicha)</div>';
   if (t) {
         h += '<div class="' + (t.side === "BUY" ? "up" : "dn") + '"><b>' + t.side + ' TASDIQ</b></div>'
-      + '<div class="small">M5 sham trend chizig‘ini yorib yopildi.</div>'
+      + '<div class="small">M5 sham trend chizig‘ini yorib yopildi.' + (t.be ? ' <b>SL ni kirishga o‘tkazing (bezubitka).</b>' : '') + '</div>'
       + '<div class="grid3"><div><span class="mute">KIRISH</span><b>' + t.entry.toFixed(2) + '</b></div><div><span class="mute">SL</span><b class="dn">' + t.sl.toFixed(2) + '</b></div><div><span class="mute">TP (chiqish)</span><b class="up">' + t.tp.toFixed(2) + '</b></div></div>';
   } else {
     h += '<div><b>Hozir kirish yo‘q</b></div><div>' + esc(a.why) + '</div>';
@@ -5099,13 +5127,13 @@ async def api_robot(request):
     data["market_closed"] = not market_open(utc_now())
     if int(user["id"]) in ADMIN_IDS:  # tahlil hozircha faqat adminga
         candles, m5, ts = await load_analysis(5)
-        verdict = tahlil.trend_verdict(candles)
+        verdict = await analysis_state()
         drawn = {str(tf): trend_lines((await load_analysis(tf))[0]) for tf in (1, 5, 15)}
         trade = verdict["trade"]
         if trade:
-            broke = line_json(trade.pop("line"))
+            broke = trade.pop("line")
             drawn["5"] = [x for x in drawn["5"] if x["key"] != broke["key"]] + [broke]
-            verdict["trade"] = {**trade, "t": _epoch(candles[trade["brk"]]["t"])}
+            verdict["trade"] = trade
         data["analysis"] = {
             **verdict,
             "time": fmt_local_dt(ts) if ts else "",
@@ -5436,37 +5464,101 @@ def trend_lines(candles: list[dict]) -> list[dict]:
     return [line_json(x) for x in tahlil.lines(candles)]
 
 
-async def analysis_alert():
-    """Tahlilda yangi tasdiq chiqsa, faqat adminga xabar. Bu signal emas."""
-    candles, m5, ts = await load_analysis(5)
-    if not ts or not market_open(utc_now()) or utc_now() - _parse_ts(ts) > timedelta(minutes=5):
-        return
-    trade = tahlil.trend_verdict(candles)["trade"]
-    if not trade or trade["brk"] < len(candles) - 3:  # faqat hozirgina yopilgan sham
-        return
-    key = f"{trade['side']}:{_epoch(candles[trade['brk']]['t'])}"
-    sent = (await get_setting("analysis_alerts") or "").split(",")
-    stamp = _epoch(candles[trade['brk']]['t'])
-    if key in sent or any(x and abs(stamp - int(x.split(":")[1])) < 3600 for x in sent):  # soatiga ko‘pi bilan bitta
-        return
-    await set_setting("analysis_alerts", ",".join([*sent[-30:], key]))
-    kb = None
-    if WEBAPP_URL:
-        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
-            text="📐 Terminalga kirish", web_app=WebAppInfo(url=WEBAPP_URL + "?tab=terminal&mode=an"))]])
+ANALYSIS_MAX_MIN = 240
+_analysis_lock = asyncio.Lock()
+
+
+async def analysis_tell(text: str, markup=None):
     for admin in ADMIN_IDS:
         try:
-            await bot.send_message(
-                admin, f"🔔 Admin, terminalga kiring. Trend chizig‘i yorildi: {trade['side']} tasdig‘i (M5), narx {trade['entry']:.2f}.", reply_markup=kb)
+            await bot.send_message(admin, text, reply_markup=markup)
         except Exception as e:
             log.warning("Tahlil xabari yuborilmadi: %s", type(e).__name__)
+
+
+async def analysis_state() -> dict:
+    """Tahlil xulosasi. Tasdiq chiqqach KIRISH/SL/TP qotib qoladi.
+
+    Yangisi faqat eskisi SL, TP, bezubitka, teskari tasdiq yoki vaqt tugashi bilan yopilgach chiqadi.
+    """
+    async with _analysis_lock:
+        candles, _, ts = await load_analysis(5)
+        verdict = tahlil.trend_verdict(candles)
+        new = verdict["trade"]
+        cur = json.loads(await get_setting("analysis_trade") or "null")
+        live = bool(ts) and market_open(utc_now()) and utc_now() - _parse_ts(ts) <= timedelta(minutes=5)
+        if cur and not cur.get("closed") and ts:
+            sg = 1 if cur["side"] == "BUY" else -1
+            entry, sl, tp = cur["entry"], cur["sl"], cur["tp"]
+            since = datetime.fromtimestamp(cur["t"] + 300, timezone.utc).strftime(TS_FMT)
+            async with aiosqlite.connect(DB_NAME) as db:
+                q = await db.execute("SELECT ts, h, l FROM bars WHERE ts >= ? ORDER BY ts", (since,))
+                rows = [tuple(r) for r in await q.fetchall()]
+            bar = live_bar()
+            if bar and bar["ts"] >= since and (not rows or bar["ts"] > rows[-1][0]):
+                rows.append((bar["ts"], bar["h"], bar["l"]))
+            end, armed = None, False
+            for _, h, l in rows:
+                worst, best = (l, h) if sg > 0 else (h, l)
+                if sg * (worst - (entry if armed else sl)) <= 0:
+                    end = "BE" if armed else "SL"
+                elif sg * (best - tp) >= 0:
+                    end = "TP"
+                if end:
+                    break
+                armed = armed or sg * (best - entry) >= abs(entry - sl)
+            turned = new and new["side"] != cur["side"] and _epoch(candles[new["brk"]]["t"]) > cur["t"]
+            if not end and turned:
+                end = "REV"
+            if not end and utc_now().timestamp() - cur["t"] > ANALYSIS_MAX_MIN * 60:
+                end = "EXP"
+            say = None
+            name = f"{cur['side']} {entry:.2f}"
+            if end:
+                cur["closed"] = end
+                say = {"SL": f"❌ {name}: SL {sl:.2f} tegdi.",
+                       "TP": f"✅ {name}: TP {tp:.2f} tegdi.",
+                       "BE": f"➖ {name}: narx kirishga qaytdi, bezubitka.",
+                       "REV": f"⚠️ {name}: teskari tomonga tasdiq chiqdi. Savdoni yopishni o‘ylang.",
+                       "EXP": f"⌛ {name}: 4 soatda TP ham, SL ham tegmadi. Kuzatuv tugadi."}[end]
+            elif armed and not cur.get("be"):
+                cur["be"] = True
+                say = f"🛡 {name}: narx foyda tomonga SL masofasicha yurdi. SL ni kirishga o‘tkazing (bezubitka)."
+            if say:
+                await set_setting("analysis_trade", json.dumps(cur))
+                if cur.get("told"):
+                    await analysis_tell(say)
+        if (not cur or cur.get("closed")) and new and live:
+            t = _epoch(candles[new["brk"]]["t"])
+            if not cur or t > cur["t"]:
+                cur = {"side": new["side"], "entry": new["entry"], "sl": new["sl"], "tp": new["tp"],
+                       "level": new["level"], "line": line_json(new["line"]), "t": t}
+                sent = int(await get_setting("analysis_alert_t") or 0)
+                if new["brk"] >= len(candles) - 3 and t - sent >= 3600:  # soatiga ko‘pi bilan bitta
+                    cur["told"] = True
+                    await set_setting("analysis_alert_t", str(t))
+                    kb = None
+                    if WEBAPP_URL:
+                        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                            text="📐 Terminalga kirish", web_app=WebAppInfo(url=WEBAPP_URL + "?tab=terminal&mode=an"))]])
+                    await analysis_tell(
+                        f"🔔 Admin, terminalga kiring. Trend chizig‘i yorildi: {cur['side']} tasdig‘i (M5), "
+                        f"kirish {cur['entry']:.2f}, SL {cur['sl']:.2f}, TP {cur['tp']:.2f}.", kb)
+                await set_setting("analysis_trade", json.dumps(cur))
+        if cur and not cur.get("closed"):
+            at = next((i for i, x in enumerate(candles) if _epoch(x["t"]) == cur["t"]), 0)
+            trade = {**cur, "state": "open", "zone": None, "at": at, "brk": at}
+            return {"side": cur["side"], "trade": trade, "why": ""}
+        if new:  # bu tasdiq allaqachon yopilgan yoki narx eskirgan
+            return {"side": None, "trade": None, "why": "Oxirgi tasdiq yakunlangan. Yangisi kutilyapti."}
+        return verdict
 
 
 async def analysis_loop():
     while True:
         await asyncio.sleep(60)
         try:
-            await analysis_alert()
+            await analysis_state()
         except Exception:
             log.exception("Tahlil kuzatuvi xatosi")
 
@@ -5479,7 +5571,7 @@ async def send_analysis(target: Message):
         return
     last = _parse_ts(ts)
     stale = utc_now() - last > timedelta(minutes=10)
-    verdict = tahlil.trend_verdict(candles)
+    verdict = await analysis_state()
     result["setup"]["trade"] = verdict["trade"]  # rasmda ham faqat tasdiqlangan kirish
     png = await asyncio.to_thread(tahlil.chart, candles, result)
     await target.answer_photo(BufferedInputFile(png, filename="tahlil.png"))
