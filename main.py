@@ -3965,9 +3965,9 @@ nav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.6;st
 body.term header{display:none}
 .chart{display:block;margin-top:6px;font-size:10px}
 #tvbox{overflow:hidden;height:64vh;min-height:380px;margin-top:8px}
-.ruler{position:absolute;left:6px;top:8px;padding:5px 8px;border:1px solid #2a4796;border-radius:9px;background:rgba(6,11,36,.85);font-size:11px;line-height:1.45;min-width:104px;pointer-events:none}.lots{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 3px;pointer-events:auto;touch-action:manipulation}.lots button{width:28px;height:26px;padding:0;border:1px solid #2a4796;border-radius:8px;background:#0d1a45;color:#fff;font-size:17px;line-height:1}.pos .lots{justify-content:center;gap:16px;margin:8px 0 0;font-size:14px}.pos .lots button{width:52px;height:36px;font-size:20px}.ruler>span{color:var(--mute);font-size:9px}.ruler div{display:flex;justify-content:space-between;gap:10px}#chartwrap{position:relative;-webkit-user-select:none;user-select:none}
+.ruler{position:absolute;left:6px;top:8px;padding:5px 8px;border:1px solid #2a4796;border-radius:9px;background:rgba(6,11,36,.85);font-size:11px;line-height:1.45;min-width:104px;touch-action:none;cursor:move}.lots{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 3px;pointer-events:auto;touch-action:manipulation}.lots button{width:28px;height:26px;padding:0;border:1px solid #2a4796;border-radius:8px;background:#0d1a45;color:#fff;font-size:17px;line-height:1}.pos .lots{justify-content:center;gap:16px;margin:8px 0 0;font-size:14px}.pos .lots button{width:52px;height:36px;font-size:20px}.ruler>span{color:var(--mute);font-size:9px}.ruler div{display:flex;justify-content:space-between;gap:10px}#chartwrap{position:relative;-webkit-user-select:none;user-select:none}
 #axis{position:absolute;top:0;bottom:0;right:0;touch-action:none;cursor:ns-resize;-webkit-touch-callout:none}
-#chartbox{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}#chartbox *{pointer-events:none}
+#chartbox{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}#chartbox *{pointer-events:none}#chartbox .ruler,#chartbox .ruler *,#chartbox .lots,#chartbox .lots *{pointer-events:auto}
 .tfs{display:flex;gap:6px;margin-top:10px}.tfs .grow{flex:1}.tfs .chip{padding:4px 11px;font:inherit;font-size:12px}
 .pos{position:absolute;left:96px;top:6px;width:158px;padding:9px 11px;border:1px solid #2a4796;border-radius:14px;background:rgba(6,11,36,.9);font-size:11px;line-height:1.35}
 .pos b.pl{display:block;font-size:22px;line-height:1.2}.pos .g3{display:flex;justify-content:space-between;gap:6px;margin:5px 0 7px}.pos .g3 span{display:block;color:var(--mute);font-size:9px}
@@ -4288,7 +4288,7 @@ function chartSvg(d){
   var used = [];
   lv.forEach(function(x){ h += '<path d="M0 ' + y(x[1]) + 'H' + pw + '" stroke="' + x[2] + '" stroke-dasharray="5 4"/>';
     var ty = +y(x[1]) - 3; if (used.some(function(u){ return Math.abs(u - ty) < 10; })) { return; } used.push(ty);
-    h += '<text class="lv" x="' + (pos && pos.open && !past(d) && ty < 122 ? 140 : 3) + '" y="' + ty + '" fill="' + x[2] + '">' + x[0] + ' ' + x[1].toFixed(2) + '</text>'; });
+    h += '<text class="lv" x="' + (pos && pos.open && !past(d) && !st.rp && ty < 122 ? 140 : 3) + '" y="' + ty + '" fill="' + x[2] + '">' + x[0] + ' ' + x[1].toFixed(2) + '</text>'; });
   if (x0 !== null && st.mode !== "an") {
     var buy = pos.side === "BUY", ac = buy ? "#00e08a" : "#ff5d5d", ax = Math.max(8, x0), ay = +y(pos.entry), dir = buy ? 1 : -1;
     var bx = Math.max(2, Math.min(pw - 92, ax - 45)), by = Math.max(T + 2, Math.min(T + ph - 50, ay + (buy ? 14 : -62)));
@@ -4308,18 +4308,19 @@ function chartSvg(d){
   h += '<path d="M0 ' + py + 'H' + pw + '" stroke="' + col + '" stroke-dasharray="2 3"/><rect x="' + pw + '" y="' + (py - 8) + '" width="' + R + '" height="16" fill="' + col + '"/><text x="' + (pw + 5) + '" y="' + (py + 3.5) + '" fill="#fff" font-weight="700">' + c[4].toFixed(3) + '</text>';
   if (live) { h += '<rect x="' + pw + '" y="' + (cy - 8) + '" width="' + R + '" height="16" fill="#04090a" stroke="' + col + '"/><text id="left" x="' + (pw + R / 2) + '" y="' + (cy + 3.5) + '" text-anchor="middle" fill="#fff">' + left() + '</text>'; }
   h += '<path id="cross" d="" stroke="#6f8f85" stroke-dasharray="3 3"/></svg>';
-  if (pos && pos.open && !past(d) && st.mode !== "an") { h += posPanel(pos, all[all.length - 1][4]); }
   if (pos && pos.open && !past(d)) {
     // lineyka: SL, hozirgi holat va TP lar tanlangan lotda necha dollar
     var usd = function(price){ return (price - pos.entry) * (pos.side === "BUY" ? 1 : -1) * 100 * st.lot; };
     var t1 = sg ? sg.tp1 : pos.entry + (pos.entry - pos.sl), t2 = sg ? sg.tp2 : pos.tp1;
     var rows = [["SL", pos.sl], ["Hozir", all[all.length - 1][4]], ["TP1", t1], ["TP2", t2]].filter(function(x){ return x[1] !== null; });
-    h += '<div class="ruler">' + lotStep() + rows.map(function(x){ var q = usd(x[1]); return '<div><span>' + x[0] + '</span><b class="' + tone(q) + '">' + money(q) + '</b></div>'; }).join("") + '</div>';
+    var at2 = st.rp ? ' style="left:min(' + st.rp.x + 'px,calc(100% - 130px));top:' + Math.min(st.rp.y, T + ph - 116) + 'px"' : "";
+    h += '<div class="ruler"' + at2 + '>' + lotStep() + rows.map(function(x){ var q = usd(x[1]); return '<div><span>' + x[0] + '</span><b class="' + tone(q) + '">' + money(q) + '</b></div>'; }).join("") + '</div>';
   }
   st.shown = {v: v, step: step, w: W, h: T + ph, ph: ph};
   return h;
 }
 // 1 lot oltin = 100 unsiya, $1 harakat 0.01 lotda $1
+try { st.rp = JSON.parse(localStorage.getItem("ruler")); } catch (err) {}
 function lotStep(){ return '<p class="lots"><button data-lot="-1" aria-label="Lotni kamaytirish">−</button><span>' + st.lot + ' lot</span><button data-lot="1" aria-label="Lotni oshirish">+</button></p>'; }
 function posPanel(p, price){
   var v = (price - p.entry) * (p.side === "BUY" ? 1 : -1) * 100 * st.lot;
@@ -4341,8 +4342,8 @@ function crosshair(e){
 }
 
 function anPanel(d){
-  var t = setupOf(d), a = (d.candles || {})[st.tf] || [];
-  return t && a.length ? posPanel({side: t.side, entry: t.entry, sl: t.sl, tp1: t.tp}, a[a.length - 1][4]).replace('class="pos"', 'class="pos below"') : "";
+  var t = st.mode === "an" ? setupOf(d) : d.chart && d.chart.open && !past(d) ? d.chart : null, a = (d.candles || {})[st.tf] || [];
+  return t && a.length ? posPanel(t, a[a.length - 1][4]).replace('class="pos"', 'class="pos below"') : "";
 }
 function redraw(){
   var box = document.getElementById("chartbox"); if (!box || !st.robot) { return; }
@@ -4357,7 +4358,15 @@ function inChart(e){ return e.target.closest && e.target.closest("#chartwrap"); 
 function onAxis(e){ return e.target.id === "axis"; }
 function spread(){ var p = Object.keys(touches).map(function(k){ return touches[k]; }); return p.length > 1 ? Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y) : 0; }
 document.addEventListener("pointerdown", function(e){
-  if (!inChart(e) || e.target.closest(".lots")) { return; }
+  if (!inChart(e)) { return; }
+  var box = e.target.closest(".ruler"), btn = e.target.closest(".lots button");
+  if (box || btn) {
+    // tugma yoki oyna ushlab turilganda grafik qayta chizilmaydi, aks holda bosish yo‘qoladi
+    if (!btn) { e.preventDefault(); }
+    touches[e.pointerId] = {x: e.clientX, y: e.clientY};
+    grab = {ruler: btn ? null : box, x: e.clientX, y: e.clientY, left: box && box.offsetLeft, top: box && box.offsetTop};
+    return;
+  }
   e.preventDefault();
   touches[e.pointerId] = {x: e.clientX, y: e.clientY};
   grab = {x: e.clientX, y: e.clientY, axis: onAxis(e), off: st.off, zoom: st.zoom, yz: st.yz, yo: st.yo, far: spread()};
@@ -4366,6 +4375,14 @@ document.addEventListener("pointerdown", function(e){
 document.addEventListener("pointermove", function(e){
   if (!touches[e.pointerId]) { if (e.pointerType === "mouse") { crosshair(e); } return; }
   touches[e.pointerId] = {x: e.clientX, y: e.clientY};
+  if ("ruler" in grab) {
+    var b = grab.ruler; if (!b) { return; }
+    var w = document.getElementById("chartwrap");
+    st.rp = {x: Math.round(Math.max(0, Math.min(w.clientWidth - b.offsetWidth, grab.left + e.clientX - grab.x))), y: Math.round(Math.max(0, Math.min(w.clientHeight - b.offsetHeight, grab.top + e.clientY - grab.y)))};
+    b.style.left = st.rp.x + "px"; b.style.top = st.rp.y + "px";
+    try { localStorage.setItem("ruler", JSON.stringify(st.rp)); } catch (err) {}
+    return;
+  }
   var far = spread();
   // narx o‘qi: tepaga surilsa shamlar cho‘ziladi, pastga surilsa kichrayadi
   if (grab.axis) { st.yz = Math.max(.15, Math.min(8, grab.yz * Math.exp((e.clientY - grab.y) / 120))); redraw(); }
@@ -4379,7 +4396,7 @@ function release(e){
   var k = Object.keys(touches)[0];
   grab = k ? {x: touches[k].x, y: touches[k].y, yz: st.yz, yo: st.yo, off: st.off, zoom: st.zoom, far: 0} : null;
 }
-document.addEventListener("dblclick", function(e){ if (inChart(e) && !e.target.closest(".lots")) { st.yz = 1; st.yo = 0; st.off = 0; redraw(); } });
+document.addEventListener("dblclick", function(e){ if (inChart(e) && !e.target.closest(".ruler,.lots")) { st.yz = 1; st.yo = 0; st.off = 0; redraw(); } });
 document.addEventListener("pointerup", release);
 document.addEventListener("pointercancel", release);
 document.addEventListener("wheel", function(e){ if (inChart(e)) { e.preventDefault(); zoomBy(e.deltaY < 0 ? 1.15 : 1 / 1.15); } }, {passive: false});
@@ -4420,7 +4437,8 @@ function ticker(d){
   if (st.mode === "an" && setupOf(d)) { var s0 = setupOf(d); h += '<div class="tasdiq ' + (s0.side === "BUY" ? "up" : "dn") + '">' + (s0.side === "BUY" ? "▲ " : "▼ ") + s0.side + ' TASDIQ · ' + hhmm(s0.t) + ' · ' + s0.entry.toFixed(2) + '</div>'; }
   if (v.length > 1) { h += '<div id="ohlc" class="mute">' + ohlc(st.shown.v[st.shown.v.length - 1]) + '</div>'; }
   h += '<div id="chartwrap"><div id="chartbox">' + chart + '</div>' + (v.length > 1 ? '<div id="axis" style="width:' + (58 / st.shown.w * 100).toFixed(1) + '%" aria-label="Narx shkalasi"></div>' : '') + '</div>';
-  if (st.mode === "an") { h += '<div id="anpos">' + anPanel(d) + '</div>'; return h + analysisBox(d.analysis) + '</div>'; }
+  h += '<div id="anpos">' + anPanel(d) + '</div>';
+  if (st.mode === "an") { return h + analysisBox(d.analysis) + '</div>'; }
   h += levels(d);
   var g = d.chart;
   if (g) {
