@@ -3995,7 +3995,6 @@ table{width:100%;border-collapse:collapse}
   <button data-tab="terminal"><svg viewBox="0 0 24 24"><path d="M7 3v4M7 17v4M17 6v3M17 16v3"/><rect x="5" y="7" width="4" height="10" rx="1"/><rect x="15" y="9" width="4" height="7" rx="1"/></svg><span>Terminal</span></button>
   <button data-tab="plans"><svg viewBox="0 0 24 24"><path d="M6 4h12l3 5-9 11L3 9z"/><path d="M3 9h18"/></svg><span>Obuna</span></button>
   <button data-tab="history"><svg viewBox="0 0 24 24"><path d="M4 19V5M4 19h16M8 15l3-4 3 2 5-6"/></svg><span>Tarix</span></button>
-  <button data-tab="referral"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M17 7v6M14 10h6"/></svg><span>Referal</span></button>
   <button data-tab="profile"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-7 8-7s8 3 8 7"/></svg><span>Profil</span></button>
 </nav>
 <script>
@@ -4028,9 +4027,9 @@ function setTab(t){
     document.getElementById("subtitle").textContent = t === "robot" ? "Oltin uchun avtomatik savdo robotlari" : "Grafik va signal darajalari";
     loading(); loadRobot(); window.scrollTo(0, 0); return;
   }
-  document.getElementById("title").textContent = t === "history" ? "XAU/USD Tarix" : (t === "referral" ? "Referal dasturi" : "XAU/USD Signal");
-  document.getElementById("subtitle").textContent = t === "plans" ? "Signal obunasi" : (t === "history" ? "Yangiliklardan keyin narx harakati" : (t === "referral" ? "5 ta do‘st = +1 oy Start bonus" : "Mening obunam"));
-  if (t === "history") { loadHistory(); } else if (t === "referral") { loadReferral(); } else { loadPlans(); }
+  document.getElementById("title").textContent = t === "history" ? "XAU/USD Tarix" : "XAU/USD Signal";
+  document.getElementById("subtitle").textContent = t === "plans" ? "Signal obunasi" : (t === "history" ? "Yangiliklardan keyin narx harakati" : "Mening obunam va referal");
+  if (t === "history") { loadHistory(); } else if (t === "profile") { loadProfile(); } else { loadPlans(); }
   window.scrollTo(0, 0);
 }
 
@@ -4045,9 +4044,9 @@ function loadHistory(){
   loading();
   api("/api/history", {code: st.code, years: st.years}).then(function(d){ st.hist = d; render(); }).catch(function(e){ errorCard(e.message); });
 }
-function loadReferral(){
+function loadProfile(){
   loading();
-  api("/api/referral").then(function(d){ st.ref = d.referral; render(); }).catch(function(e){ errorCard(e.message); });
+  Promise.all([api("/api/plans"), api("/api/referral")]).then(function(r){ st.plans = r[0]; st.ref = r[1].referral; render(); }).catch(function(e){ errorCard(e.message); });
 }
 
 function onRobot(){ return st.tab === "robot" || st.tab === "terminal"; }
@@ -4374,7 +4373,7 @@ function robotList(d){
   [1, 2, 3].forEach(function(n){ var b = BOTS[n];
     h += '<tr data-bot="' + n + '"><td style="width:74px"><span class="ava">' + art(n, true) + '</span></td><td><b>' + b.name + '</b><div class="mute small">' + b.line + '</div></td><td class="small">' + (isOn(d, n) ? '<span class="up">● ULANGAN</span>' : '<span class="mute">○ ULANMAGAN</span>') + ' ›</td></tr>'; });
   h += '</table></div><div style="margin:0 14px"><button class="btn" data-bot="1" data-go="connect">Ulash</button></div>';
-  return h + '<div class="card"><b>VIDEO: HISOBNI ULASH</b><video controls playsinline preload="metadata" poster="/video/ulash.jpg?v=6" src="/video/ulash.mp4?v=6" style="width:100%;margin-top:12px;border-radius:4px;background:#000"></video></div>'
+  return h + '<div class="card"><b>VIDEO: HISOBNI ULASH</b><video controls playsinline preload="metadata" poster="/video/ulash.jpg?v=7" src="/video/ulash.mp4?v=7" style="width:100%;margin-top:12px;border-radius:4px;background:#000"></video></div>'
     + '<div class="card mute small">Savdo xavfli: pulingizni yo‘qotishingiz mumkin. O‘tgan natija kelajakdagi foydani kafolatlamaydi.</div>';
 }
 
@@ -4480,14 +4479,16 @@ function renderHistory(){
 
 function renderProfile(){
   var d = st.plans, h = statusCard(d);
+  h += referralBlock();
   h += '<div class="card"><b>Qanday ishlaydi</b><ul><li>Tarifni tanlang va to‘lovni amalga oshiring.</li><li>Chek skrinshotini botga yuboring.</li><li>Admin tasdiqlagach signallar avtomatik keladi.</li></ul></div>';
   h += '<div class="card"><button class="btn" style="margin-top:0" data-close="1">Botga qaytish</button></div>';
   view.innerHTML = h;
 }
 
-function renderReferral(){
+function referralBlock(){
   var r = st.ref, h = "";
-  h += '<div class="card hero"><span class="tag">Bonus</span><h2>5 ta do‘st = +1 oy Start</h2><div class="mute">Faqat server/baza orqali tasdiqlangan yangi foydalanuvchilar hisoblanadi. O‘z-o‘zini taklif qilish yoki yolg‘on ma’lumot o‘tmaydi.</div></div>';
+  if (!r) { return ""; }
+  h += '<div class="card hero"><span class="tag">Referal</span><h2>5 ta do‘st = +1 oy Start</h2><div class="mute">Faqat server/baza orqali tasdiqlangan yangi foydalanuvchilar hisoblanadi. O‘z-o‘zini taklif qilish yoki yolg‘on ma’lumot o‘tmaydi.</div></div>';
   h += '<div class="grid">'
     + '<div class="stat"><span class="mute small">Tasdiqlangan</span><b>' + esc(r.verified) + ' / ' + esc(r.goal) + '</b></div>'
     + '<div class="stat"><span class="mute small">Qolgan</span><b>' + esc(r.left) + ' ta</b></div>'
@@ -4495,14 +4496,13 @@ function renderReferral(){
     + '<div class="stat"><span class="mute small">Tarif</span><b>Start</b></div></div>';
   h += '<div class="card"><b>Sizning referal havolangiz</b><pre>' + esc(r.link) + '</pre>'
     + '<button class="btn" data-copy="' + esc(r.link) + '">📋 Havolani nusxalash</button></div>';
-  view.innerHTML = h;
+  return h;
 }
 
 function render(){
   if (st.tab === "plans" && st.plans) { renderPlans(); }
   else if (st.tab === "history" && st.hist) { renderHistory(); }
-  else if (st.tab === "referral" && st.ref) { renderReferral(); }
-  else if (st.tab === "profile" && st.plans) { renderProfile(); }
+  else if (st.tab === "profile" && st.plans && st.ref) { renderProfile(); }
 }
 
 document.addEventListener("click", function(e){
@@ -4565,7 +4565,8 @@ if (!INIT) {
 } else {
   st.sig = parseInt(new URLSearchParams(window.location.search).get("signal"), 10) || 0; st.autotf = true; if (st.sig) { st.mode = "sig"; }
   var want = new URLSearchParams(window.location.search).get("tab") || (st.sig ? "terminal" : "");
-  setTab(want === "terminal" || want === "plans" || want === "history" || want === "profile" || want === "referral" ? want : "robot");
+  if (want === "referral") { want = "profile"; }
+  setTab(want === "terminal" || want === "plans" || want === "history" || want === "profile" ? want : "robot");
 }
 })();
 </script>
