@@ -77,10 +77,6 @@ PIP_SIZE = float(os.getenv("PIP_SIZE", "0.1"))
 if PIP_SIZE <= 0:
     PIP_SIZE = 0.1
 
-REPORT_HOUR = int(os.getenv("REPORT_HOUR", "23")) % 24
-REPORT_MINUTE = int(os.getenv("REPORT_MINUTE", "0")) % 60
-STATS_HOUR = int(os.getenv("STATS_HOUR", "23")) % 24
-STATS_MINUTE = int(os.getenv("STATS_MINUTE", "30")) % 60
 
 MAX_SIGNALS_PER_DAY = int(os.getenv("MAX_SIGNALS_PER_DAY", "10"))
 SIGNAL_COOLDOWN_MIN = int(os.getenv("SIGNAL_COOLDOWN_MIN", "10"))
@@ -1087,25 +1083,6 @@ def result_kb(sig_id: int, has_tp3: bool = False) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-async def daily_report_loop():
-    while True:
-        now = local_now()
-        target = now.replace(hour=REPORT_HOUR, minute=REPORT_MINUTE, second=0, microsecond=0)
-        if target <= now:
-            target += timedelta(days=1)
-        delay = (target.astimezone(timezone.utc) - now.astimezone(timezone.utc)).total_seconds()
-        await asyncio.sleep(max(delay, 1))
-        try:
-            day = target.date()
-            if await gold_signals_for_day(day, paper=0):
-                await broadcast((await gold_report_text(day))[:4000], "report")
-            if await gold_signals_for_day(day, paper=1):
-                await notify_admins((await gold_report_text(day, scope="paper"))[:4000])
-        except Exception:
-            log.exception("Kunlik hisobotda xato")
-        await asyncio.sleep(2)
-
-
 # --------------------------------------------------------------------------
 # Bot statistikasi
 # --------------------------------------------------------------------------
@@ -1273,25 +1250,6 @@ async def notify_admins(text: str):
             await bot.send_message(admin, text[:4000], parse_mode="HTML")
         except Exception:
             log.exception("Adminga yuborilmadi: %s", admin)
-
-
-async def daily_stats_loop():
-    while True:
-        now = local_now()
-        target = now.replace(hour=STATS_HOUR, minute=STATS_MINUTE, second=0, microsecond=0)
-        if target <= now:
-            target += timedelta(days=1)
-        delay = (target.astimezone(timezone.utc) - now.astimezone(timezone.utc)).total_seconds()
-        await asyncio.sleep(max(delay, 1))
-        try:
-            day = target.date()
-            await notify_admins(await stats_text(day, day, f"Kunlik statistika — {day:%d.%m.%Y}"))
-            if (day + timedelta(days=1)).day == 1:
-                first, last = month_range(day.replace(day=1))
-                await notify_admins(await stats_text(first, last, f"Oylik statistika — {first:%Y-%m}"))
-        except Exception:
-            log.exception("Statistika yuborishda xato")
-        await asyncio.sleep(2)
 
 
 @dp.message(Command("stats"))
@@ -5479,8 +5437,6 @@ async def channel_loop():
         try:
             now = utc_now().replace(tzinfo=None)
             await channels.poll(DB_NAME, now)
-            for text in await channels.due_reports(DB_NAME, now):
-                await notify_admins(text)
         except Exception:
             log.exception("Kanal sikli xatosi")
 
@@ -5935,7 +5891,7 @@ START_TEXT = (
     "Assalomu alaykum! 👋\n"
     "Bu bot oltin (XAU/USD) bo‘yicha signal va muhim yangiliklar tahlilini beradi.\n\n"
     "🥇 <b>Gold Signal</b> — oxirgi signal\n"
-    "📅 <b>Kunlik hisobot</b> — kun natijalari\n"
+    "📅 <b>Kunlik hisobot</b> — kun natijalari (tugmani bosganingizda)\n"
     "🗓 <b>Haftalik newslar</b> — shu haftadagi muhim yangiliklar (kunlik va haftalik), natijalar tarixi va AI taxmini\n"
     "💎 <b>Obuna</b> — signal tariflari (Start, Pro, VIP) va to‘lov\n"
     "👥 <b>Referal</b> — 5 ta do‘st = +1 oy Start bonus\n"
@@ -6637,10 +6593,8 @@ async def main():
     await setup_commands()
     await setup_menu_button()
     runner = await start_web()
-    _spawn(daily_report_loop())
     if not ADMIN_IDS:
         log.warning("ADMIN_IDS berilmagan: statistika va admin buyruqlari ishlamaydi.")
-    _spawn(daily_stats_loop())
     _spawn(news_loop())
     _spawn(price_poll_loop())
     _spawn(backfill_loop())

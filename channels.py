@@ -378,17 +378,3 @@ async def report(db_path: str, days: int | None = None, now: datetime | None = N
     lines.append("Faqat TP1 hisoblanadi; 1.6 pips spred ayirilgan. SL yozilmasa zonadan 50 pips nariga (zona bo‘lmasa 80 pips), "
                  "TP yozilmasa SL masofasicha (1:1) deb olinadi.")
     return "\n".join(lines)
-
-
-async def due_reports(db_path: str, now: datetime) -> list[str]:
-    """Haftada bir marta haftalik, 30 kunda bir marta oylik hisobot."""
-    out = []
-    for days, col in ((7, "reported_week"), (30, "reported")):
-        limit = (now - timedelta(days=days)).strftime(TS)
-        if not await _rows(db_path, f"SELECT 1 FROM watch_channels WHERE COALESCE({col}, added) <= ?", (limit,)):
-            continue
-        out.append(await report(db_path, days, now))
-        async with aiosqlite.connect(db_path) as db:
-            await db.execute(f"UPDATE watch_channels SET {col} = ?", (now.strftime(TS),))
-            await db.commit()
-    return out
