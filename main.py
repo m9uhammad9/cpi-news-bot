@@ -1091,7 +1091,7 @@ async def daily_report_loop():
         try:
             day = target.date()
             if await gold_signals_for_day(day, paper=0):
-                await broadcast((await gold_report_text(day))[:4000], "report")
+                await notify_admins((await gold_report_text(day))[:4000])
             if await gold_signals_for_day(day, paper=1):
                 await notify_admins((await gold_report_text(day, scope="paper"))[:4000])
         except Exception:
@@ -5484,7 +5484,7 @@ async def ask_question(question: str, rows: list[dict]) -> str:
 # --------------------------------------------------------------------------
 main_menu = ReplyKeyboardMarkup(
     keyboard=[
-        [KeyboardButton(text=GOLD_LABEL), KeyboardButton(text=REPORT_LABEL)],
+        [KeyboardButton(text=GOLD_LABEL)],
         [KeyboardButton(text=NEWS_LABEL), KeyboardButton(text=SUB_LABEL)],
         [KeyboardButton(text=REF_LABEL), KeyboardButton(text=SUPPORT_LABEL)],
     ],
@@ -5495,7 +5495,7 @@ main_menu = ReplyKeyboardMarkup(
 
 ADMIN_LABEL = "🛠 Admin menyu"
 admin_main_menu = ReplyKeyboardMarkup(
-    keyboard=main_menu.keyboard[:-1] + [[KeyboardButton(text=REF_LABEL), KeyboardButton(text=ADMIN_LABEL)]],
+    keyboard=[[KeyboardButton(text=GOLD_LABEL), KeyboardButton(text=REPORT_LABEL)]] + main_menu.keyboard[1:-1] + [[KeyboardButton(text=REF_LABEL), KeyboardButton(text=ADMIN_LABEL)]],
     resize_keyboard=True,
     input_field_placeholder="Bo‘limni tanlang yoki savol yozing",
 )
@@ -5519,7 +5519,6 @@ START_TEXT = (
     "Assalomu alaykum! 👋\n"
     "Bu bot oltin (XAU/USD) bo‘yicha signal va muhim yangiliklar tahlilini beradi.\n\n"
     "🥇 <b>Gold Signal</b> — oxirgi signal\n"
-    "📅 <b>Kunlik hisobot</b> — kun natijalari\n"
     "🗓 <b>Haftalik newslar</b> — shu haftadagi muhim yangiliklar (kunlik va haftalik), natijalar tarixi va AI taxmini\n"
     "💎 <b>Obuna</b> — signal tariflari (Start, Pro, VIP) va to‘lov\n"
     "👥 <b>Referal</b> — 5 ta do‘st = +1 oy Start bonus (/ref)\n"
@@ -5533,7 +5532,6 @@ HELP_TEXT = (
     "Bot bozorni kuzatadi: kuchli harakat yoki bank manipulyatsiyasi (likvidlik yig‘ish) belgisi bo‘lsa, signal avtomatik keladi. "
     "Kirishdan 1–2 daqiqa oldin ogohlantirish yuboriladi.\n"
     "🛡 Narx foydadan qaytsa, “bez ubitka qiling” xabari keladi.\n\n"
-    "📅 <b>Kunlik hisobot</b> — kun davomida nechta TP, SL, bez ubitka bo‘lgani va pip natijasi.\n\n"
     "🗓 <b>Haftalik newslar</b> — bugungi va shu haftadagi muhim iqtisodiy yangiliklar kalendari (🔴 juda muhim, 🟠 muhim), "
     "shuningdek yangilikdan keyin oltin qanday yurgani va AI taxmini. "
     "Yangilikdan bir necha daqiqa oldin news signal yuboriladi.\n\n"
@@ -5617,12 +5615,12 @@ async def edit_or_send(message: Message, text: str, kb: InlineKeyboardMarkup):
 PUBLIC_COMMANDS = [
     BotCommand(command="start", description="Botni boshlash / asosiy menyu"),
     BotCommand(command="help", description="Bot qanday ishlaydi"),
-    BotCommand(command="report", description="Kunlik hisobot"),
     BotCommand(command="ref", description="Referal havolasi va bonus"),
     BotCommand(command="stop", description="Signallarni o‘chirish"),
     BotCommand(command="mysub", description="Obuna holatim"),
 ]
 ADMIN_COMMANDS = PUBLIC_COMMANDS + [
+    BotCommand(command="report", description="Kunlik hisobot"),
     BotCommand(command="admin", description="Admin menyusi (barchaga signal va rejimlarni boshqarish)"),
     BotCommand(command="kanal", description="Kanal tekshirgich"),
     BotCommand(command="ruxsat", description="Kanal tekshirgichga ruxsat berish"),
@@ -5872,6 +5870,9 @@ async def gold_latest(message: Message):
     await send_safe_html(message, "<b>Oxirgi signal:</b>\n\n" + await render_gold_signal(sig))
 
 
+REPORT_CLOSED = "Kunlik hisobot yopilgan."
+
+
 def report_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
@@ -5885,7 +5886,7 @@ def report_kb() -> InlineKeyboardMarkup:
 
 
 async def gold_report_for(day: date, user_id: int) -> str:
-    """Hamma uchun jonli hisobot; adminga sinov rejimi signallari ham qo‘shiladi."""
+    """Admin hisoboti: jonli signallar va sinov rejimi signallari."""
     text = await gold_report_text(day)
     if user_id in ADMIN_IDS and await gold_signals_for_day(day, paper=1):
         paper = await gold_report_text(day, scope="paper")
@@ -5895,6 +5896,9 @@ async def gold_report_for(day: date, user_id: int) -> str:
 
 @dp.message(F.text == REPORT_LABEL)
 async def gold_report_menu(message: Message):
+    if not is_admin(message):
+        await send_safe_html(message, REPORT_CLOSED, reply_markup=main_menu)
+        return
     text = await gold_report_for(local_now().date(), message.from_user.id)
     await send_safe_html(message, text, reply_markup=report_kb())
 
@@ -5902,7 +5906,7 @@ async def gold_report_menu(message: Message):
 @dp.callback_query(F.data.startswith("rep:"))
 async def gold_report_cb(callback: CallbackQuery):
     await callback.answer()
-    if not callback.message:
+    if not callback.message or callback.from_user.id not in ADMIN_IDS:
         return
     try:
         back = int(callback.data.split(":", 1)[1])
@@ -5916,6 +5920,9 @@ async def gold_report_cb(callback: CallbackQuery):
 
 @dp.message(Command("report"))
 async def cmd_report(message: Message):
+    if not is_admin(message):
+        await send_safe_html(message, REPORT_CLOSED, reply_markup=main_menu)
+        return
     parts = (message.text or "").split()
     try:
         day = datetime.strptime(parts[1], "%Y-%m-%d").date() if len(parts) > 1 else local_now().date()
