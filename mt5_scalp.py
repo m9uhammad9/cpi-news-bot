@@ -1,6 +1,7 @@
 """VOLT (skalping, M1) va NITRO (razgon, M5): alohida MT5 hisoblarda.
 
-Ikkalasi ham grafik sxemasi bilan kiradi: teng cho'qqi/tub, yorib o'tish, FVG ga qaytish, TP 1:2.
+VOLT grafik sxemasi bilan kiradi (teng cho'qqi/tub, yorib o'tish, FVG ga qaytish), NITRO trend
+chizig'ining yorilishi bilan. Ikkalasida TP 1:2.
 Admin bo'lmaganlar uchun faqat demo hisobda ishlaydi.
 """
 import asyncio
@@ -43,6 +44,22 @@ def setup(candles: list[dict]) -> dict | None:
             return {"side": t["side"], "sl": risk, "tp": abs(t["tp"] - t["entry"]),
                     "key": f"{t['side']}:{t['entry']:.2f}:{t['sl']:.2f}"}
     return None
+
+
+def trend_setup(candles: list[dict]) -> dict | None:
+    """NITRO: trend chizig‘ini hozirgina yopilgan M5 sham yorgan bo‘lsa."""
+    t = tahlil.trend_verdict(candles)["trade"]
+    if not t or t["brk"] != len(candles) - 2:
+        return None
+    risk = abs(t["entry"] - t["sl"])
+    if risk < MIN_SL or abs(candles[-1]["c"] - t["entry"]) > 0.25 * risk:
+        return None
+    return {"side": t["side"], "sl": risk, "tp": abs(t["tp"] - t["entry"]),
+            "key": f"{t['side']}:{candles[t['brk']]['t']:%m%d%H%M}"}
+
+
+BOTS["scalp"]["setup"] = setup
+BOTS["razgon"]["setup"] = trend_setup
 
 
 def lot_for(bot: dict, equity: float, sl: float, lot: float) -> float:

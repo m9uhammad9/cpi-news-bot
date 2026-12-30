@@ -3979,7 +3979,7 @@ body.term header{display:none}
 .ticker .grid3 b{display:block;font-size:14px}
 .sigbox{border-top:1px solid var(--line);margin-top:10px;padding-top:10px;line-height:1.7}
 .ticker .sigbox b{display:inline;font-size:18px}
-#ohlc{font-size:11px;margin-top:8px;white-space:pre}
+#ohlc{font-size:11px;margin-top:8px;white-space:pre}.tasdiq{display:inline-block;margin:8px 12px 0;padding:4px 12px;border-radius:999px;border:1px solid currentColor;font-weight:700;font-size:13px}.pos.below{position:static;width:auto;margin:10px 12px 0}
 table{width:100%;border-collapse:collapse}
 .bots td{padding:13px 0;border-top:1px solid var(--line)}
 .bots td:last-child{text-align:right}
@@ -4174,7 +4174,7 @@ function scalpCard(c, kind){
 
 var RISK = {
   scalp: "Sinovda (2024–2026 narxlari, M1) bu sxema zarar qilgan. Foyda kafolatlanmaydi.",
-  razgon: "Juda xavfli. 2024–2026 narxlaridagi sinovda (M5, 25% xavf) 100$ haftalarning faqat 1.4% ida 500$ ga yetgan, 59% ida esa yarmidan ko‘pi yo‘qolgan."
+  razgon: "Juda xavfli. Trend usulining 2024–2026 narxlaridagi sinovida (25% xavf) 100$ haftalarning 4% ida 500$ ga yetgan, 48% ida yarmidan ko‘pi yo‘qolgan. Uzoq muddatda hisob deyarli bo‘shagan."
 };
 
 function mt5Card(m){
@@ -4202,7 +4202,7 @@ function mt5Card(m){
 var HOW = {
   1: ["Bot oltinning 15 daqiqalik grafigida narx oldingi cho‘qqi yoki tubni yorib o‘tishini kuzatadi.", "Harakat boshlangan joy zona deb belgilanadi va narx shu zonaga qaytishi kutiladi.", "Zonada 1 daqiqalik grafik kerakli tomonga burilsa signal chiqadi va ulangan hisobingizda savdo SL va TP bilan ochiladi.", "SL zona ortida turadi, TP1 esa SL masofasining 2 barobari.", "Savdo TP1, SL yoki 3 kun tugashi bilan yopiladi. Keyin robot keyingi signalni kutadi.", "Telefondan ulangan robot: mablag‘ bir kunda 5% kamaysa, ertagacha yangi savdo ochmaydi."],
   2: ["VOLT alohida hisobingizda M1 grafikni kuzatadi.", "Narx ikki marta bir cho‘qqiga (yoki tubga) chiqib, keyin yorib o‘tishini kutadi: bu likvidlik yig‘ilishi.", "Qolgan bo‘shliqqa (FVG) narx qaytganda savdo ochadi. SL cho‘qqi ortida, TP undan 2 baravar uzoq.", "Kuniga 30 tagacha savdo. Ketma-ket 3 zarardan keyin 30 daqiqa dam oladi. Mablag‘ 5% kamaysa, ertagacha to‘xtaydi.", "Dushanba–juma 12:00–01:00 (Toshkent), muhim yangilik paytida kirmaydi."],
-  3: ["NITRO alohida hisobingizda M5 grafikni kuzatadi.", "Sxema VOLT bilan bir xil: teng cho‘qqi yoki tub, yorib o‘tish, FVG ga qaytish, TP 1:2.", "Lotni o‘zi hisoblaydi: har savdoda mablag‘ning 25% ini xavfga qo‘yadi (eng kichik lot 0.01).", "Kuniga 10 tagacha savdo. Ketma-ket 3 zarardan keyin 30 daqiqa dam oladi. Mablag‘ 50% kamaysa, ertagacha to‘xtaydi.", "Bir necha zarar hisobni deyarli bo‘shatishi mumkin."]
+  3: ["NITRO alohida hisobingizda M5 grafikni kuzatadi.", "Cho‘qqi va tublardan trend chizig‘i tortadi. M5 sham chiziqni yorib yopilsa, savdo ochadi. SL oxirgi 10 sham ortida, TP undan 2 baravar uzoq.", "Lotni o‘zi hisoblaydi: har savdoda mablag‘ning 25% ini xavfga qo‘yadi (eng kichik lot 0.01).", "Kuniga 10 tagacha savdo. Ketma-ket 3 zarardan keyin 30 daqiqa dam oladi. Mablag‘ 50% kamaysa, ertagacha to‘xtaydi.", "Bir necha zarar hisobni deyarli bo‘shatishi mumkin."]
 };
 var BOTS = {
   1: {name:"AURUM", sub:"XAUUSD · Barqaror robot", line:"Barqaror: bitta aniq savdo", tag:"BARQAROR", c:"#f5c542", c2:"#4a3a06", body:["#6b5410","#ffe58a","#d4a728","#4d3b08"]},
@@ -4267,15 +4267,11 @@ function chartSvg(d){
       trend += '<path d="M' + x1.toFixed(1) + ' ' + y(l.a[1]) + 'L' + x2.toFixed(1) + ' ' + y(l.end[1]) + '" stroke="' + col + '" stroke-width="2" fill="none"/>';
       l.touch.forEach(function(p){ trend += '<circle cx="' + xAt(p[0]).toFixed(1) + '" cy="' + y(p[1]) + '" r="3.5" fill="' + col + '"/>'; });
       if (l.broken) { trend += '<circle cx="' + x2.toFixed(1) + '" cy="' + y(l.end[1]) + '" r="5" fill="none" stroke="' + col + '" stroke-width="2"/>'; }
-      var name = (top ? "Qarshilik" : "Tayanch") + (l.broken ? " yorildi" : "");
-      trend += '<text class="lv" x="' + Math.max(48, Math.min(pw - 48, x2)).toFixed(1) + '" y="' + (+y(l.end[1]) + (top ? -9 : 17)).toFixed(1) + '" text-anchor="middle" fill="' + col + '">' + name + '</text>';
     });
     if (tr) {
-      var cx = xAt(tr.t + 300 - st.tf * 60), ly = y(tr.level), up = tr.side === "BUY", tx = Math.max(135, Math.min(pw - 46, cx)), ty = +ly + (up ? 12 : -28);
-      trend += '<path d="M' + Math.max(0, cx - 70).toFixed(1) + ' ' + ly + 'H' + cx.toFixed(1) + '" stroke="#fff" stroke-width="1.5" stroke-dasharray="4 3"/>'
-        + '<circle cx="' + cx.toFixed(1) + '" cy="' + ly + '" r="6" fill="none" stroke="#ffd23f" stroke-width="2.5"/>'
-        + '<rect x="' + (tx - 43).toFixed(1) + '" y="' + ty.toFixed(1) + '" width="86" height="17" rx="5" fill="#ffd23f"/>'
-        + '<text x="' + tx.toFixed(1) + '" y="' + (ty + 12).toFixed(1) + '" text-anchor="middle" fill="#1a1400" font-weight="700">' + tr.side + ' TASDIQ</text>';
+      var cx = xAt(tr.t + 300 - st.tf * 60), up = tr.side === "BUY", cc = v.filter(function(c){ return c[0] <= tr.t + 300 - st.tf * 60; }).pop();
+      if (cc) { var tip = +y(up ? cc[3] : cc[2]) + (up ? 6 : -6), dir = up ? 1 : -1;
+        trend += '<path d="M' + cx.toFixed(1) + ' ' + tip.toFixed(1) + 'l-6 ' + (dir * 11) + 'h12z" fill="#ffd23f"/>'; }
     }
   }
   var times = "", last = -99, gap = [5, 10, 15, 30, 60, 120, 240, 480].filter(function(m){ return m >= st.tf && m / st.tf * step >= 48; })[0] || 960;
@@ -4312,7 +4308,7 @@ function chartSvg(d){
   h += '<path d="M0 ' + py + 'H' + pw + '" stroke="' + col + '" stroke-dasharray="2 3"/><rect x="' + pw + '" y="' + (py - 8) + '" width="' + R + '" height="16" fill="' + col + '"/><text x="' + (pw + 5) + '" y="' + (py + 3.5) + '" fill="#fff" font-weight="700">' + c[4].toFixed(3) + '</text>';
   if (live) { h += '<rect x="' + pw + '" y="' + (cy - 8) + '" width="' + R + '" height="16" fill="#04090a" stroke="' + col + '"/><text id="left" x="' + (pw + R / 2) + '" y="' + (cy + 3.5) + '" text-anchor="middle" fill="#fff">' + left() + '</text>'; }
   h += '<path id="cross" d="" stroke="#6f8f85" stroke-dasharray="3 3"/></svg>';
-  if (pos && pos.open && !past(d)) { h += posPanel(pos, all[all.length - 1][4]); }
+  if (pos && pos.open && !past(d) && st.mode !== "an") { h += posPanel(pos, all[all.length - 1][4]); }
   st.shown = {v: v, step: step, w: W, h: T + ph, ph: ph};
   return h;
 }
@@ -4408,9 +4404,10 @@ function ticker(d){
   h += '<div class="tfs">';
   h += tfChips();
   h += '<span class="grow"></span><button class="chip" data-z="out" aria-label="Uzoqlashtirish">−</button><button class="chip" data-z="in" aria-label="Yaqinlashtirish">+</button><button class="chip' + (st.big ? ' on' : '') + '" data-z="big" aria-label="Kattalashtirish">⛶</button></div>';
+  if (st.mode === "an" && setupOf(d)) { var s0 = setupOf(d); h += '<div class="tasdiq ' + (s0.side === "BUY" ? "up" : "dn") + '">' + (s0.side === "BUY" ? "▲ " : "▼ ") + s0.side + ' TASDIQ · ' + hhmm(s0.t) + ' · ' + s0.entry.toFixed(2) + '</div>'; }
   if (v.length > 1) { h += '<div id="ohlc" class="mute">' + ohlc(st.shown.v[st.shown.v.length - 1]) + '</div>'; }
   h += '<div id="chartwrap"><div id="chartbox">' + chart + '</div>' + (v.length > 1 ? '<div id="axis" style="width:' + (58 / st.shown.w * 100).toFixed(1) + '%" aria-label="Narx shkalasi"></div>' : '') + '</div>';
-  if (st.mode === "an") { return h + analysisBox(d.analysis) + '</div>'; }
+  if (st.mode === "an") { var t0 = setupOf(d), a0 = (d.candles || {})[st.tf] || []; if (t0 && a0.length) { h += posPanel({side: t0.side, entry: t0.entry, sl: t0.sl, tp1: t0.tp}, a0[a0.length - 1][4]).replace('class="pos"', 'class="pos below"'); } return h + analysisBox(d.analysis) + '</div>'; }
   h += levels(d);
   var g = d.chart;
   if (g) {
@@ -5508,7 +5505,7 @@ async def scalp_loop():
             for kind, bot in mt5_scalp.BOTS.items():
                 candles, _, ts = await load_analysis(bot["tf"])
                 fresh = ts and now - _parse_ts(ts) < timedelta(minutes=3)
-                signal = mt5_scalp.setup(candles) if entries and fresh else None
+                signal = bot["setup"](candles) if entries and fresh else None
                 await mt5_scalp.tick(DB_NAME, kind, now.strftime("%Y-%m-%d"), signal, scalp_allowed, ADMIN_IDS, cloud_notify)
         except Exception:
             log.exception("Tez robot sikli xatosi")
