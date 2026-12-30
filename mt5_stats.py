@@ -82,8 +82,11 @@ async def load(row: dict, magic: int, tz) -> dict | None:
         status, positions = await cloud._request(session, "GET", base + "/positions")
         if status != 200 or not isinstance(positions, list):
             return None
+        status, info = await cloud._request(session, "GET", base + "/account-information")
+        equity = info.get("equity") if status == 200 and isinstance(info, dict) else None
     trades = closed_trades(deals, magic)
     data = {
+        "equity": equity,
         "stats": periods(trades, tz),
         "trades": [
             {"side": t["side"], "symbol": t["symbol"], "lot": t["lot"], "profit": t["profit"],
