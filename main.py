@@ -3965,7 +3965,7 @@ nav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.6;st
 body.term header{display:none}
 .chart{display:block;margin-top:6px;font-size:10px}
 #tvbox{overflow:hidden;height:64vh;min-height:380px;margin-top:8px}
-#chartwrap{position:relative;-webkit-user-select:none;user-select:none}
+.ruler{position:absolute;left:6px;top:8px;padding:5px 8px;border:1px solid #2a4796;border-radius:9px;background:rgba(6,11,36,.85);font-size:11px;line-height:1.45;min-width:92px;pointer-events:none}.ruler>span{color:var(--mute);font-size:9px}.ruler div{display:flex;justify-content:space-between;gap:10px}#chartwrap{position:relative;-webkit-user-select:none;user-select:none}
 #axis{position:absolute;top:0;bottom:0;right:0;touch-action:none;cursor:ns-resize;-webkit-touch-callout:none}
 #chartbox{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}#chartbox *{pointer-events:none}
 .tfs{display:flex;gap:6px;margin-top:10px}.tfs .grow{flex:1}.tfs .chip{padding:4px 11px;font:inherit;font-size:12px}
@@ -4288,7 +4288,7 @@ function chartSvg(d){
   var used = [];
   lv.forEach(function(x){ h += '<path d="M0 ' + y(x[1]) + 'H' + pw + '" stroke="' + x[2] + '" stroke-dasharray="5 4"/>';
     var ty = +y(x[1]) - 3; if (used.some(function(u){ return Math.abs(u - ty) < 10; })) { return; } used.push(ty);
-    h += '<text class="lv" x="3" y="' + ty + '" fill="' + x[2] + '">' + x[0] + ' ' + x[1].toFixed(2) + '</text>'; });
+    h += '<text class="lv" x="' + (pos && pos.open && !past(d) && ty < 108 ? 106 : 3) + '" y="' + ty + '" fill="' + x[2] + '">' + x[0] + ' ' + x[1].toFixed(2) + '</text>'; });
   if (x0 !== null && st.mode !== "an") {
     var buy = pos.side === "BUY", ac = buy ? "#00e08a" : "#ff5d5d", ax = Math.max(8, x0), ay = +y(pos.entry), dir = buy ? 1 : -1;
     var bx = Math.max(2, Math.min(pw - 92, ax - 45)), by = Math.max(T + 2, Math.min(T + ph - 50, ay + (buy ? 14 : -62)));
@@ -4309,6 +4309,13 @@ function chartSvg(d){
   if (live) { h += '<rect x="' + pw + '" y="' + (cy - 8) + '" width="' + R + '" height="16" fill="#04090a" stroke="' + col + '"/><text id="left" x="' + (pw + R / 2) + '" y="' + (cy + 3.5) + '" text-anchor="middle" fill="#fff">' + left() + '</text>'; }
   h += '<path id="cross" d="" stroke="#6f8f85" stroke-dasharray="3 3"/></svg>';
   if (pos && pos.open && !past(d) && st.mode !== "an") { h += posPanel(pos, all[all.length - 1][4]); }
+  if (pos && pos.open && !past(d)) {
+    // lineyka: SL, hozirgi holat va TP lar tanlangan lotda necha dollar
+    var usd = function(price){ return (price - pos.entry) * (pos.side === "BUY" ? 1 : -1) * 100 * st.lot; };
+    var t1 = sg ? sg.tp1 : pos.entry + (pos.entry - pos.sl), t2 = sg ? sg.tp2 : pos.tp1;
+    var rows = [["SL", pos.sl], ["Hozir", all[all.length - 1][4]], ["TP1", t1], ["TP2", t2]].filter(function(x){ return x[1] !== null; });
+    h += '<div class="ruler"><span>' + st.lot + ' lot</span>' + rows.map(function(x){ var q = usd(x[1]); return '<div><span>' + x[0] + '</span><b class="' + tone(q) + '">' + money(q) + '</b></div>'; }).join("") + '</div>';
+  }
   st.shown = {v: v, step: step, w: W, h: T + ph, ph: ph};
   return h;
 }
