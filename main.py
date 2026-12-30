@@ -3980,7 +3980,7 @@ table{width:100%;border-collapse:collapse}
 .pic b{display:block;text-align:center;padding:8px 0 4px;font-size:15px;letter-spacing:.5px;color:#fff}
 .big{height:380px;margin:10px 12px;border:1px solid var(--line);border-radius:6px;overflow:hidden}
 .ava{display:block;width:60px;height:60px;border:1px solid var(--line);border-radius:6px;overflow:hidden}
-.ava img{width:100%;height:100%;display:block;object-fit:cover;object-position:50% 0;transform:scale(1.35);transform-origin:50% 30%}
+.ava img{width:100%;height:100%;display:block;object-fit:cover;object-position:50% 0;transform:scale(1.5);transform-origin:50% 22%}
 .two{display:flex;gap:8px;margin:10px 12px}.two .btn{margin:0}
 .back{margin:10px 12px 0;padding:8px 14px;background:transparent;border:1px solid var(--line);border-radius:4px;color:var(--text);font:inherit}
 .step{display:flex;gap:10px;border-top:1px solid var(--line);margin-top:10px;padding-top:10px}
@@ -4150,7 +4150,7 @@ var BOTS = {
 };
 
 function art(n, face){
-  return '<img class="bot' + (face ? ' face' : '') + '" src="/video/' + BOTS[n].name.toLowerCase() + '.jpg?v=2" alt="" draggable="false">';
+  return '<img class="bot' + (face ? ' face' : '') + '" src="/video/' + BOTS[n].name.toLowerCase() + '.jpg?v=3" alt="" draggable="false">';
 }
 
 function hhmm(t){ var x = new Date(t * 1000); return ("0" + x.getHours()).slice(-2) + ":" + ("0" + x.getMinutes()).slice(-2); }
