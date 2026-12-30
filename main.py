@@ -104,7 +104,7 @@ TWELVEDATA_API_KEY = os.getenv("TWELVEDATA_API_KEY", "").strip()
 PRICE_SYMBOL = os.getenv("PRICE_SYMBOL", "XAU/USD").strip()
 PAY_DETAILS_ENV = os.getenv("PAY_DETAILS", "").strip()
 ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "muhammad_0413").strip().lstrip("@")
-SUPPORT_LABEL = "💬 Admin bilan bog‘lanish"
+SUPPORT_LABEL = "Admin bilan bog‘lanish"
 
 _pub = os.getenv("PUBLIC_URL", "").strip().rstrip("/")
 if not _pub and os.getenv("RAILWAY_PUBLIC_DOMAIN", "").strip():
@@ -122,11 +122,11 @@ NEWS_TYPES = [
 ]
 VALID_CODES = {code for code, _ in NEWS_TYPES}
 FORECAST_LABEL = "🔮 Yangilik Taxmini (AI)"
-GOLD_LABEL = "🥇 Gold Signal"
-NEWS_LABEL = "🗓 Haftalik newslar"
-OLD_NEWS_LABELS = ("📰 News natijalar", "📰 Yangiliklar")
-SUB_LABEL = "💎 Obuna"
-REF_LABEL = "👥 Referal"
+GOLD_LABEL = "Gold Signal"
+NEWS_LABEL = "Haftalik newslar"
+OLD_NEWS_LABELS = ("📰 News natijalar", "📰 Yangiliklar", "🗓 Haftalik newslar")
+SUB_LABEL = "Obuna"
+REF_LABEL = "Referal"
 PLANS = {
     1: ("Start", 30, "$14", 5),
     2: ("Pro", 90, "$34", 7),
@@ -135,7 +135,7 @@ PLANS = {
 PLAN_ICON = {1: "🔹", 2: "🔸", 3: "👑"}
 PAID_KINDS = {"gold", "result", "be", "prealert", "news"}
 HELP_LABEL = "ℹ️ Yordam"
-REPORT_LABEL = "📅 Kunlik hisobot"
+REPORT_LABEL = "Kunlik hisobot"
 
 MIN_SAMPLES = 5
 BIAS_EDGE = 0.2
@@ -3460,12 +3460,12 @@ def pay_kb(pid: int) -> InlineKeyboardMarkup:
     )
 
 
-@dp.message(F.text == SUB_LABEL)
+@dp.message(F.text.in_([SUB_LABEL, "💎 Obuna"]))
 async def sub_menu(message: Message):
     await send_safe_html(message, await plans_text(message.from_user.id), reply_markup=plans_kb())
 
 
-@dp.message(F.text == REF_LABEL)
+@dp.message(F.text.in_([REF_LABEL, "👥 Referal"]))
 @dp.message(Command("ref"))
 async def cmd_ref(message: Message):
     uid = message.from_user.id
@@ -3831,7 +3831,7 @@ async def admin_menu_kb() -> InlineKeyboardMarkup:
 
 
 @dp.message(Command("admin"))
-@dp.message(F.text == "🛠 Admin menyu")
+@dp.message(F.text.in_(["Admin menyu", "🛠 Admin menyu"]))
 async def cmd_admin(message: Message):
     if not await _admin_only(message):
         return
@@ -5635,7 +5635,7 @@ main_menu = ReplyKeyboardMarkup(
 )
 
 
-ADMIN_LABEL = "🛠 Admin menyu"
+ADMIN_LABEL = "Admin menyu"
 admin_main_menu = ReplyKeyboardMarkup(
     keyboard=main_menu.keyboard[:-1] + [[KeyboardButton(text=REF_LABEL), KeyboardButton(text=ADMIN_LABEL)]],
     resize_keyboard=True,
@@ -5658,16 +5658,14 @@ NEWS_HELP = {
 NEWS_LIST_TEXT = "📜 <b>Natijalar tarixi</b>\n\nQaysi yangilikdan keyin oltin qanday yurganini ko‘rmoqchisiz? Tanlang 👇"
 
 START_TEXT = (
-    "Assalomu alaykum! 👋\n"
+    "Assalomu alaykum\n"
     "Bu bot oltin (XAU/USD) bo‘yicha signal va muhim yangiliklar tahlilini beradi.\n\n"
-    "🥇 <b>Gold Signal</b> — oxirgi signal\n"
-    "📅 <b>Kunlik hisobot</b> — kun natijalari\n"
-    "🗓 <b>Haftalik newslar</b> — shu haftadagi muhim yangiliklar (kunlik va haftalik), natijalar tarixi va AI taxmini\n"
-    "💎 <b>Obuna</b> — signal tariflari (Start, Pro, VIP) va to‘lov\n"
-    "👥 <b>Referal</b> — 5 ta do‘st = +1 oy Start bonus (/ref)\n"
-    "💬 <b>Admin bilan bog‘lanish</b> — savol, to‘lov va chek bo‘yicha aloqa\n"
-    "ℹ️ Bot haqida qisqacha: /help\n\n"
-    "Yangi signal chiqsa, sizga avtomatik yuboriladi. To‘xtatish: /stop"
+    "<b>Gold Signal</b>: oxirgi signal\n"
+    "<b>Kunlik hisobot</b>: kun natijalari\n"
+    "<b>Haftalik newslar</b>: haftadagi muhim yangiliklar, natijalar tarixi va AI taxmini\n"
+    "<b>Obuna</b>: signal tariflari va to‘lov\n"
+    "<b>Referal</b>: 5 ta do‘st uchun 1 oy Start bonus\n\n"
+    "Yangi signal chiqsa, sizga avtomatik yuboriladi."
 )
 HELP_TEXT = (
     "ℹ️ <b>Bot qanday ishlaydi</b>\n\n"
@@ -5962,7 +5960,7 @@ async def forecast_result(callback: CallbackQuery):
         await send_safe_html(callback.message, sig["text"])
 
 
-@dp.message(F.text == GOLD_LABEL)
+@dp.message(F.text.in_([GOLD_LABEL, "🥇 Gold Signal"]))
 async def gold_latest(message: Message):
     sig = await latest_gold_signal()
     if not sig:
@@ -6002,7 +6000,7 @@ async def gold_report_for(day: date, user_id: int) -> str:
     return text[:4000]
 
 
-@dp.message(F.text == REPORT_LABEL)
+@dp.message(F.text.in_([REPORT_LABEL, "📅 Kunlik hisobot"]))
 async def gold_report_menu(message: Message):
     text = await gold_report_for(local_now().date(), message.from_user.id)
     await send_safe_html(message, text, reply_markup=report_kb())
