@@ -412,11 +412,12 @@ async def add_event(
     move_pts: float = 0.0,
     otkat_pts: float = 0.0,
     extra_info: str = "",
+    keep_old: bool = False,
 ):
     async with aiosqlite.connect(DB_NAME) as db:
         await db.execute(
-            """
-            INSERT OR REPLACE INTO cpi_events (
+            f"""
+            INSERT OR {"IGNORE" if keep_old else "REPLACE"} INTO cpi_events (
                 news_code, event_date, year, price, direction,
                 move_pts, otkat_pts, extra_info, created_at
             )
@@ -3009,7 +3010,12 @@ async def compute_reaction(when: datetime) -> dict | None:
         db.row_factory = aiosqlite.Row
         cur = await db.execute("SELECT * FROM bars WHERE ts >= ? AND ts <= ? ORDER BY ts ASC", (a, b))
         bars = [dict(r) for r in await cur.fetchall()]
-    return reaction_of(bars, when)
+    # Avtomatik yozuv faqat to‘liq narx bilan: e'longacha oxirgi sham va keyingi barcha daqiqalar
+    w = when.strftime(TS_FMT)
+    if sum(x["ts"] > w for x in bars) < REACTION_MIN or all(x["ts"] != w for x in bars):
+        return None
+    r = reaction_of(bars, when)
+    return r if r and r["move"] > 0 else None
 
 
 def reaction_of(bars: list[dict], when: datetime) -> dict | None:
@@ -3051,19 +3057,16 @@ async def record_past_news() -> int:
         for code in codes:
             async with aiosqlite.connect(DB_NAME) as db:
                 cur = await db.execute(
-                    "SELECT move_pts, extra_info FROM cpi_events WHERE news_code = ? AND event_date = ?",
-                    (code, day.isoformat()),
+                    "SELECT 1 FROM cpi_events WHERE news_code = ? AND event_date = ?", (code, day.isoformat())
                 )
-                old = await cur.fetchone()
-            # "Boshqa" da kuniga bitta yozuv: eng katta harakat qoladi
-            if old and (code != "OTHER" or old[1] == title):
-                continue
+                if await cur.fetchone():
+                    continue  # mavjud yozuv hech qachon o‘zgartirilmaydi
             r = r or await compute_reaction(when)
-            if not r or (old and old[0] >= round(r["move"], 1)):
+            if not r:
                 continue
             await add_event(
                 code, day.isoformat(), day.year, round(r["price"], 2), r["direction"],
-                round(r["move"], 1), round(r["otkat"], 1), title if code == "OTHER" else "avto",
+                round(r["move"], 1), round(r["otkat"], 1), title if code == "OTHER" else "avto", keep_old=True,
             )
             saved += 1
             added = True
@@ -3101,6 +3104,7 @@ async def record_reactions() -> int:
                 round(r["move"], 1),
                 round(r["otkat"], 1),
                 "auto",
+                keep_old=True,
             )
             state, saved = 1, saved + 1
         async with aiosqlite.connect(DB_NAME) as db:
