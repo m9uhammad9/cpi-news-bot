@@ -5755,50 +5755,18 @@ async def edit_or_send(message: Message, text: str, kb: InlineKeyboardMarkup):
         await message.answer(text, parse_mode="HTML", reply_markup=kb)
 
 
+# "/" menyusida faqat /start ko'rinadi; qolgan buyruqlar yozilsa ishlayveradi.
 PUBLIC_COMMANDS = [
     BotCommand(command="start", description="Botni boshlash / asosiy menyu"),
-    BotCommand(command="help", description="Bot qanday ishlaydi"),
-    BotCommand(command="report", description="Kunlik hisobot"),
-    BotCommand(command="ref", description="Referal havolasi va bonus"),
-    BotCommand(command="stop", description="Signallarni o‘chirish"),
-    BotCommand(command="mysub", description="Obuna holatim"),
-]
-ADMIN_COMMANDS = PUBLIC_COMMANDS + [
-    BotCommand(command="admin", description="Admin menyusi (barchaga signal va rejimlarni boshqarish)"),
-    BotCommand(command="kanal", description="Kanal tekshirgich"),
-    BotCommand(command="ruxsat", description="Kanal tekshirgichga ruxsat berish"),
-    BotCommand(command="tahlil", description="Grafik tahlili (rasm bilan)"),
-    BotCommand(command="signal", description="Yangi gold signal yuborish"),
-    BotCommand(command="open", description="Ochiq signallar va natija kiritish"),
-    BotCommand(command="result", description="Signal natijasini kiritish"),
-    BotCommand(command="stats", description="Kunlik statistika"),
-    BotCommand(command="monthstats", description="Oylik statistika"),
-    BotCommand(command="broadcast", description="Yangilik signalini hammaga yuborish"),
-    BotCommand(command="addtest", description="Test yozuv qo‘shish"),
-    BotCommand(command="cleartest", description="Test yozuvlarni o‘chirish"),
-    BotCommand(command="mode", description="Avto-signal rejimi: sinov yoki jonli"),
-    BotCommand(command="paperreport", description="Sinov rejimi hisoboti"),
-    BotCommand(command="addnews", description="Yangilik vaqtini qo‘shish"),
-    BotCommand(command="news", description="Rejalashtirilgan yangiliklar"),
-    BotCommand(command="delnews", description="Yangilikni o‘chirish"),
-    BotCommand(command="status", description="Bot holati va narx oqimi"),
-    BotCommand(command="setprice", description="Tarif narxini o‘rnatish"),
-    BotCommand(command="exness", description="Exness referal havolasini o‘rnatish"),
-    BotCommand(command="amarkets", description="AMarkets referal havolasini o‘rnatish"),
-    BotCommand(command="mt5", description="MT5 ulangan hisoblar"),
-    BotCommand(command="setpay", description="To‘lov rekvizitlarini o‘rnatish"),
-    BotCommand(command="paywall", description="Obunani majburiy qilish: on/off"),
-    BotCommand(command="grant", description="Foydalanuvchiga obuna berish"),
-    BotCommand(command="revoke", description="Obunani bekor qilish"),
-    BotCommand(command="subs", description="Obunachilar statistikasi"),
 ]
 
 
 async def setup_commands():
     try:
         await bot.set_my_commands(PUBLIC_COMMANDS)
+        # Adminlarga oldin alohida ro'yxat berilgan, u o'chirilmasa turib qoladi.
         for admin in ADMIN_IDS:
-            await bot.set_my_commands(ADMIN_COMMANDS, scope=BotCommandScopeChat(chat_id=admin))
+            await bot.delete_my_commands(scope=BotCommandScopeChat(chat_id=admin))
     except Exception:
         log.exception("Buyruqlar menyusi o'rnatilmadi")
 
