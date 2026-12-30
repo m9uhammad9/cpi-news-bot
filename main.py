@@ -2089,6 +2089,7 @@ async def news_loop():
             await get_calendar()
             await news_tick()
             await news_reminders()
+            await record_past_news()
             await record_reactions()
             await subs_tick()
             await feed_watchdog()
@@ -2643,7 +2644,7 @@ _last_render: dict[int, float] = {}
 
 
 def plain_label(code: str) -> str:
-    return news_label(code).split(" ", 1)[-1]
+    return "Boshqa" if code == "OTHER" else news_label(code).split(" ", 1)[-1]
 
 
 def render_cooldown(user_id: int, seconds: int = 8) -> int:
@@ -2824,7 +2825,7 @@ async def history_rows_since(code: str, days: int) -> list[dict]:
 def history_codes(code: str) -> list[str]:
     if code != "all":
         return [code]
-    return [c for c, _ in NEWS_TYPES if c != "CORE_CPI"]
+    return [c for c, _ in NEWS_TYPES if c != "CORE_CPI"] + ["OTHER"]
 
 
 def row_levels(r: dict) -> tuple[float, float]:
@@ -3027,6 +3028,51 @@ def reaction_of(bars: list[dict], when: datetime) -> dict | None:
         "move": move / PIP_SIZE,
         "otkat": abs(extreme - after[-1]["c"]) / PIP_SIZE,
     }
+
+
+async def record_past_news() -> int:
+    """Kalendardagi o‘tgan har bir muhim USD yangiligini tarixga o‘zi yozadi.
+
+    CPI/NFP kabi turlarga kirmaganlari (FOMC bayonnomasi va h.k.) "OTHER" bo‘lib yoziladi.
+    Narx shamlari BAR_DAYS kun saqlanadi, shuning uchun bot o‘chib turgan paytdagilar ham tiklanadi.
+    """
+    events, _ = await get_calendar()
+    now = utc_now()
+    slots: dict = {}
+    for e in events:
+        if e["cur"] == "USD" and e["impact"] == "high" and e["when"] + timedelta(minutes=REACTION_MIN + 1) <= now:
+            slots.setdefault(e["when"], []).append(e)
+    saved = 0
+    for when, group in sorted(slots.items()):
+        codes = sorted({c for e in group if (c := news_code_for(e["title"], e["cur"]))}) or ["OTHER"]
+        title = " + ".join(e["title"] for e in group)[:200]
+        day = when.astimezone(LOCAL_TZ).date()
+        r, added = None, False
+        for code in codes:
+            async with aiosqlite.connect(DB_NAME) as db:
+                cur = await db.execute(
+                    "SELECT move_pts, extra_info FROM cpi_events WHERE news_code = ? AND event_date = ?",
+                    (code, day.isoformat()),
+                )
+                old = await cur.fetchone()
+            # "Boshqa" da kuniga bitta yozuv: eng katta harakat qoladi
+            if old and (code != "OTHER" or old[1] == title):
+                continue
+            r = r or await compute_reaction(when)
+            if not r or (old and old[0] >= round(r["move"], 1)):
+                continue
+            await add_event(
+                code, day.isoformat(), day.year, round(r["price"], 2), r["direction"],
+                round(r["move"], 1), round(r["otkat"], 1), title if code == "OTHER" else "avto",
+            )
+            saved += 1
+            added = True
+        if added:
+            await notify_admins(
+                f"📊 Tarixga yozildi: <b>{html.escape(title)}</b> ({day:%d.%m})\n"
+                f"Oltin {REACTION_MIN} daqiqada {r['direction']} <b>{r['move']:.0f} pips</b> yurdi, otkat {r['otkat']:.0f} pips."
+            )
+    return saved
 
 
 async def record_reactions() -> int:
@@ -4092,7 +4138,7 @@ var tg = window.Telegram && window.Telegram.WebApp;
 if (tg) { try { tg.ready(); tg.expand(); if (tg.disableVerticalSwipes) { tg.disableVerticalSwipes(); } tg.setHeaderColor("#04090a"); tg.setBackgroundColor("#04090a"); } catch(e) {} }
 var INIT = tg ? (tg.initData || "") : "";
 var view = document.getElementById("view");
-var NEWS = [["all","Hammasi"],["CPI","CPI"],["NFP","NFP"],["FOMC","FOMC"],["PPI","PPI"],["CORE_CPI","Core CPI"],["GDP","GDP"]];
+var NEWS = [["all","Hammasi"],["CPI","CPI"],["NFP","NFP"],["FOMC","FOMC"],["PPI","PPI"],["CORE_CPI","Core CPI"],["GDP","GDP"],["OTHER","Boshqa"]];
 var st = {lot:0.01, tf: "1", zoom:4, off:0, yz:1, yo:0, big:false, sig:0, autotf:false, tab:"robot", mode:"tv", pane:"how", view:"", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, robot:null, stats:"today", acct:"", bot:0, edit:false, broker:"exness", form:{password:"", server:"", platform:"mt5", lot:"0.01"}, scalp:{login:"", password:"", server:"", lot:"0.01"}, live:{}, period:"week", err:null};
 
 function esc(s){ return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
@@ -4902,7 +4948,7 @@ async def _history_payload(code: str, years: int) -> list[dict]:
                 {
                     "date": r["event_date"],
                     "code": c,
-                    "label": plain_label(c),
+                    "label": (r["extra_info"] if c == "OTHER" else "") or plain_label(c),
                     "price": f"{r['price']:.2f}",
                     "dir": r["direction"],
                     "peak": f"{peak:.2f}",
@@ -4925,7 +4971,7 @@ def _parse_hist_args(body: dict) -> tuple[str, int] | None:
         years = int(body.get("years", 1))
     except (TypeError, ValueError):
         return None
-    if (code != "all" and code not in VALID_CODES) or years not in (1, 5):
+    if (code not in ("all", "OTHER") and code not in VALID_CODES) or years not in (1, 5):
         return None
     return code, years
 
