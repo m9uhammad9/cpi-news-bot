@@ -3992,6 +3992,7 @@ table{width:100%;border-collapse:collapse}
 <main id="view"></main>
 <nav>
   <button data-tab="robot" class="on"><svg viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="11" rx="4"/><path d="M12 8V4M9 13h.01M15 13h.01"/></svg><span>Robotlar</span></button>
+  <button data-tab="terminal"><svg viewBox="0 0 24 24"><path d="M7 3v4M7 17v4M17 6v3M17 16v3"/><rect x="5" y="7" width="4" height="10" rx="1"/><rect x="15" y="9" width="4" height="7" rx="1"/></svg><span>Terminal</span></button>
   <button data-tab="plans"><svg viewBox="0 0 24 24"><path d="M6 4h12l3 5-9 11L3 9z"/><path d="M3 9h18"/></svg><span>Obuna</span></button>
   <button data-tab="history"><svg viewBox="0 0 24 24"><path d="M4 19V5M4 19h16M8 15l3-4 3 2 5-6"/></svg><span>Tarix</span></button>
   <button data-tab="referral"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M17 7v6M14 10h6"/></svg><span>Referal</span></button>
@@ -4021,10 +4022,10 @@ function api(path, body){
 function setTab(t){
   st.tab = t; st.err = null; document.body.classList.remove("term");
   Array.prototype.forEach.call(document.querySelectorAll("nav button"), function(b){ b.classList.toggle("on", b.getAttribute("data-tab") === t); });
-  if (t === "robot") {
+  if (t === "robot" || t === "terminal") {
     st.bot = 0; st.view = "";
-    document.getElementById("title").textContent = "XAU/USD Robot";
-    document.getElementById("subtitle").textContent = "Oltin uchun avtomatik savdo robotlari";
+    document.getElementById("title").textContent = t === "robot" ? "XAU/USD Robot" : "XAU/USD Terminal";
+    document.getElementById("subtitle").textContent = t === "robot" ? "Oltin uchun avtomatik savdo robotlari" : "Grafik va signal darajalari";
     loading(); loadRobot(); window.scrollTo(0, 0); return;
   }
   document.getElementById("title").textContent = t === "history" ? "XAU/USD Tarix" : (t === "referral" ? "Referal dasturi" : "XAU/USD Signal");
@@ -4049,14 +4050,15 @@ function loadReferral(){
   api("/api/referral").then(function(d){ st.ref = d.referral; render(); }).catch(function(e){ errorCard(e.message); });
 }
 
+function onRobot(){ return st.tab === "robot" || st.tab === "terminal"; }
 function loadRobot(){
   api("/api/robot", {signal: st.sig}).then(function(d){ st.robot = d;
-    if (st.autotf && d.chart && st.mode === "sig") { var age = (d.chart.open ? Date.now() / 1000 - d.chart.t : 600) / 60; st.tf = age < 35 ? "1" : age < 200 ? "5" : "15"; st.autotf = false; } if (st.tab === "robot" && !grab) { renderRobot(); } })
-    .catch(function(e){ if (st.tab === "robot") { errorCard(e.message); } });
+    if (st.autotf && d.chart && st.mode === "sig") { var age = (d.chart.open ? Date.now() / 1000 - d.chart.t : 600) / 60; st.tf = age < 35 ? "1" : age < 200 ? "5" : "15"; st.autotf = false; } if (onRobot() && !grab) { renderRobot(); } })
+    .catch(function(e){ if (onRobot()) { errorCard(e.message); } });
 }
 // jonli narx: oxirgi sham har 2 soniyada yuradi
 setInterval(function(){
-  if (st.tab !== "robot" || st.bot || st.mode === "tv" || grab || document.hidden || !st.robot) { return; }
+  if (st.tab !== "terminal" || st.mode === "tv" || grab || document.hidden || !st.robot) { return; }
   fetch("/api/price").then(function(r){ return r.json(); }).then(function(q){
     var d = st.robot; if (!q.ok || !d || !d.candles || past(d) || grab) { return; }
     [1, 5, 15].forEach(function(tf){
@@ -4070,7 +4072,7 @@ setInterval(function(){
   }).catch(function(){});
 }, 2000);
 setInterval(function(){ var v = document.querySelector("video"); if (grab || (v && v.currentTime > 0 && !v.ended)) { return; }
-  if (st.tab === "robot" && !document.hidden && st.robot && !(document.activeElement && /^(INPUT|SELECT)$/.test(document.activeElement.tagName))) { loadRobot(); } }, 20000);
+  if (onRobot() && !document.hidden && st.robot && !(document.activeElement && /^(INPUT|SELECT)$/.test(document.activeElement.tagName))) { loadRobot(); } }, 20000);
 document.addEventListener("input", function(e){
   if (e.target.id === "acct") { st.acct = e.target.value; }
   var f = e.target.getAttribute("data-f"); if (f) { st.form[f] = e.target.value; }
@@ -4327,13 +4329,6 @@ function ticker(d){
   return h + '</div>';
 }
 
-function statGrid(x){
-  return '<div class="grid"><div class="stat"><span class="mute small">Signallar</span><b>' + esc(x.total) + '</b></div>'
-    + '<div class="stat"><span class="mute small">TP</span><b class="up">' + esc(x.tp) + '</b></div>'
-    + '<div class="stat"><span class="mute small">SL</span><b class="dn">' + esc(x.sl) + '</b></div>'
-    + '<div class="stat"><span class="mute small">Sof natija</span><b>' + esc(x.pips) + ' pip</b></div></div>';
-}
-
 function howCard(n){
   var h = '<div class="card"><b>Qanday ishlaydi</b>';
   HOW[n].forEach(function(x, i){ h += '<div class="step"><i>' + (i + 1) + '</i><span>' + esc(x) + '</span></div>'; });
@@ -4363,8 +4358,8 @@ function tvLevels(d){
   return h + '<div class="mute small" style="padding:6px 14px">Signal darajalari bot narxi bo‘yicha. TradingView narxidan biroz farq qilishi mumkin.</div>';
 }
 
-function robotHome(d){
-  var tv = st.mode === "tv", rest = (tv ? '<div class="ticker">' + tvLevels(d) + '</div>' : '') + robotList(d);
+function terminalHome(d){
+  var tv = st.mode === "tv", rest = tv ? '<div class="ticker">' + tvLevels(d) + '</div>' : '';
   if (tv && document.getElementById("tvbox")) { document.getElementById("below").innerHTML = rest; return; }
   view.innerHTML = chartTabs() + (tv
     ? '<div class="tfs" style="margin:10px 12px 0;align-items:center">' + tfChips() + '<span class="grow"></span>' + (d.market_closed ? '<span class="mute small">Bozor yopiq</span>' : '<span class="mute small">Sham yopilishiga</span><b id="left">' + left() + '</b>') + '</div><div id="tvbox"><div class="tradingview-widget-container" style="height:100%;width:100%"><div class="tradingview-widget-container__widget" style="height:100%;width:100%"></div></div></div><div class="small" style="line-height:26px;text-align:center"><a class="mute" href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView grafigi</a></div>'
@@ -4378,8 +4373,7 @@ function robotList(d){
   h += '</div><div class="card"><div class="r1"><b>ROBOTLAR</b><span class="mute small">HOLAT</span></div><table class="bots" style="margin-top:8px">';
   [1, 2, 3].forEach(function(n){ var b = BOTS[n];
     h += '<tr data-bot="' + n + '"><td style="width:74px"><span class="ava">' + art(n, true) + '</span></td><td><b>' + b.name + '</b><div class="mute small">' + b.line + '</div></td><td class="small">' + (isOn(d, n) ? '<span class="up">● ULANGAN</span>' : '<span class="mute">○ ULANMAGAN</span>') + ' ›</td></tr>'; });
-  h += '</table></div><div class="two"><button class="btn" data-bot="1" data-go="connect">Ulash</button><button class="btn ghost" data-bot="1" data-go="results">Natijalar</button></div>';
-  h += '<div class="head" style="padding:8px 14px 0"><b>AURUM · 30 KUN</b></div>' + statGrid(d.stats.month);
+  h += '</table></div><div style="margin:0 14px"><button class="btn" data-bot="1" data-go="connect">Ulash</button></div>';
   return h + '<div class="card"><b>VIDEO: HISOBNI ULASH</b><video controls playsinline preload="metadata" poster="/video/ulash.jpg?v=6" src="/video/ulash.mp4?v=6" style="width:100%;margin-top:12px;border-radius:4px;background:#000"></video></div>'
     + '<div class="card mute small">Savdo xavfli: pulingizni yo‘qotishingiz mumkin. O‘tgan natija kelajakdagi foydani kafolatlamaydi.</div>';
 }
@@ -4406,30 +4400,23 @@ function signalCards(d){
   return h;
 }
 
-function resultCards(d){
-  var h = '<div class="seg">';
-  [["today","Bugun"],["week","7 kun"],["month","30 kun"]].forEach(function(p){ h += '<button class="chip' + (st.stats === p[0] ? ' on' : '') + '" data-stats="' + p[0] + '">' + p[1] + '</button>'; });
-  h += '</div>' + statGrid(d.stats[st.stats]) + '<div class="card"><b>Oxirgi natijalar</b>' + (d.history.length ? '' : '<p class="mute">Hozircha yopilgan signal yo‘q.</p>') + '</div>';
-  d.history.forEach(function(r){
-    h += '<div class="card item" data-sig="' + esc(r.id) + '" style="cursor:pointer"><div class="r1"><span>#' + esc(r.id) + ' · <b>' + esc(r.side) + '</b></span><span>' + esc(r.status) + (r.pips === null ? '' : ' ' + esc(r.pips) + ' pip') + '</span></div><div class="mute small">' + esc(r.time) + ' · grafikda ko‘rish ›</div></div>';
-  });
-  return h + '<div class="card"><b>Strategiya qoidalari</b><ul><li>SL: ' + esc(d.rules.sl) + ' pip. TP: ' + esc(d.rules.tp) + ' pip.</li><li>Muhim USD yangiligidan 30 daqiqa oldin va keyin texnik signal yo‘q.</li><li>Kuniga 3 ta SL dan keyin texnik signal to‘xtaydi.</li><li>Bir vaqtda bitta signal.</li></ul><div class="mute small" style="margin-top:8px">Bu moliyaviy maslahat emas.</div></div>';
+function rulesCard(d){
+  return '<div class="card"><b>Strategiya qoidalari</b><ul><li>SL: ' + esc(d.rules.sl) + ' pip. TP: ' + esc(d.rules.tp) + ' pip.</li><li>Muhim USD yangiligidan 30 daqiqa oldin va keyin texnik signal yo‘q.</li><li>Kuniga 3 ta SL dan keyin texnik signal to‘xtaydi.</li><li>Bir vaqtda bitta signal.</li></ul><div class="mute small" style="margin-top:8px">Bu moliyaviy maslahat emas.</div></div>';
 }
 
 function renderRobot(){
-  var d = st.robot, n = st.bot, key = n + ":" + st.pane, h;
+  var d = st.robot, n = st.bot, term = st.tab === "terminal", key = st.tab + ":" + n + ":" + st.pane, h;
   view.className = st.view === key ? "" : "in"; st.view = key;
-  document.body.classList.toggle("term", !n);
-  if (!n) { robotHome(d); return; }
+  document.body.classList.toggle("term", term);
+  if (term) { terminalHome(d); return; }
+  if (!n) { view.innerHTML = robotList(d); return; }
   var b = BOTS[n];
   h = '<button class="back" data-bot="0">← ORQAGA</button><div class="big">' + art(n) + '</div><div class="card"><div class="r1"><b>' + b.name + '</b><span class="small ' + (isOn(d, n) ? "up" : "mute") + '">' + (isOn(d, n) ? "● ULANGAN" : "○ ULANMAGAN") + '</span></div><div class="mute small">' + b.sub + '</div></div><div class="seg">';
-  (n === 1 ? [["how","Ishlashi"],["connect","Ulash"],["results","Natijalar"]] : [["how","Ishlashi"],["connect","Ulash"]]).forEach(function(p){
+  [["how","Ishlashi"],["connect","Ulash"]].forEach(function(p){
     h += '<button class="chip' + (st.pane === p[0] ? ' on' : '') + '" data-pane="' + p[0] + '">' + p[1] + '</button>'; });
   h += '</div>';
   if (st.pane === "how") {
-    h += (n === 1 ? signalCards(d) : '') + howCard(n) + '<div style="margin:0 14px"><button class="btn" data-pane="connect">' + b.name + ' ni ulash</button></div>';
-  } else if (st.pane === "results" && n === 1) {
-    h += resultCards(d);
+    h += (n === 1 ? signalCards(d) : '') + howCard(n) + (n === 1 ? rulesCard(d) : '') + '<div style="margin:0 14px"><button class="btn" data-pane="connect">' + b.name + ' ni ulash</button></div>';
   } else if (n === 1) {
     h += cloudCard(d.cloud, d.mt5) + mt5Card(d.mt5);
   } else {
@@ -4519,17 +4506,16 @@ function render(){
 }
 
 document.addEventListener("click", function(e){
-  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry],[data-stats],[data-reg],[data-ea],[data-broker],[data-on],[data-off],[data-edit],[data-son],[data-soff],[data-bot],[data-pane],[data-tf],[data-sig],[data-live],[data-z],[data-mode]");
+  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry],[data-reg],[data-ea],[data-broker],[data-on],[data-off],[data-edit],[data-son],[data-soff],[data-bot],[data-pane],[data-tf],[data-sig],[data-live],[data-z],[data-mode]");
   if (!t) { return; }
   if (t.hasAttribute("data-tab")) { setTab(t.getAttribute("data-tab")); }
   else if (t.hasAttribute("data-bot")) { var to = parseInt(t.getAttribute("data-bot"), 10); st.pane = t.getAttribute("data-go") || (to && st.bot === 2 ? "connect" : "how"); st.bot = to; renderRobot(); window.scrollTo(0, 0); }
   else if (t.hasAttribute("data-mode")) { st.mode = t.getAttribute("data-mode"); if (st.mode === "an") { st.tf = "5"; st.off = 0; st.yz = 1; st.yo = 0; } if (st.mode !== "sig" && st.sig) { st.sig = 0; st.robot = null; loading(); loadRobot(); } else { view.innerHTML = ""; renderRobot(); } }
-  else if (t.hasAttribute("data-sig")) { st.mode = "sig"; st.sig = parseInt(t.getAttribute("data-sig"), 10); st.off = 0; st.yz = 1; st.yo = 0; st.autotf = true; st.bot = 0; st.robot = null; loading(); loadRobot(); window.scrollTo(0, 0); }
+  else if (t.hasAttribute("data-sig")) { st.mode = "sig"; st.sig = parseInt(t.getAttribute("data-sig"), 10); st.off = 0; st.yz = 1; st.yo = 0; st.autotf = true; st.robot = null; setTab("terminal"); }
   else if (t.hasAttribute("data-live")) { st.mode = "tv"; st.sig = 0; st.off = 0; st.yz = 1; st.yo = 0; st.autotf = true; loadRobot(); }
   else if (t.hasAttribute("data-z")) { var z = t.getAttribute("data-z"); if (z === "big") { st.big = !st.big; renderRobot(); } else { zoomBy(z === "in" ? 1.35 : 1 / 1.35); } }
   else if (t.hasAttribute("data-tf")) { st.off = 0; st.yz = 1; st.yo = 0; st.tf = t.getAttribute("data-tf"); if (st.mode === "tv") { view.innerHTML = ""; } renderRobot(); }
   else if (t.hasAttribute("data-pane")) { st.pane = t.getAttribute("data-pane"); renderRobot(); }
-  else if (t.hasAttribute("data-stats")) { st.stats = t.getAttribute("data-stats"); renderRobot(); }
   else if (t.hasAttribute("data-broker")) { st.broker = t.getAttribute("data-broker"); renderRobot(); }
   else if (t.hasAttribute("data-edit")) { st.edit = t.getAttribute("data-edit") === "1"; st.acct = ""; renderRobot(); }
   else if (t.hasAttribute("data-reg")) {
@@ -4578,8 +4564,8 @@ if (!INIT) {
   view.innerHTML = '<div class="card"><b>Telegram ichida oching</b><p class="mute">Bu sahifa faqat Telegram bot ichida ishlaydi. Botda 💎 Obuna tugmasini bosing.</p></div>';
 } else {
   st.sig = parseInt(new URLSearchParams(window.location.search).get("signal"), 10) || 0; st.autotf = true; if (st.sig) { st.mode = "sig"; }
-  var want = new URLSearchParams(window.location.search).get("tab");
-  setTab(want === "plans" || want === "history" || want === "profile" || want === "referral" ? want : "robot");
+  var want = new URLSearchParams(window.location.search).get("tab") || (st.sig ? "terminal" : "");
+  setTab(want === "terminal" || want === "plans" || want === "history" || want === "profile" || want === "referral" ? want : "robot");
 }
 })();
 </script>
