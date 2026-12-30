@@ -81,11 +81,35 @@ def strategy(c: list[dict]) -> dict:
     found = [dict(x, side=side) for x, side in ((sell, "SELL"), (buy, "BUY")) if x]
     live = [x for x in found if x["state"] in ("wait", "open")]
     best = max(live or found, key=lambda x: x["at"], default=None)
-    return {"trade": best, "wait_sell": sell_wait, "wait_buy": None if buy_wait is None else -buy_wait}
+    return {"trade": best, "sides": {x["side"]: x for x in live}, "wait_sell": sell_wait, "wait_buy": None if buy_wait is None else -buy_wait}
 
 
 STATES = {"wait": "narx kirish zonasiga qaytishi kutilyapti", "open": "narx zonaga kirdi, savdo ochiq",
           "tp": "tugagan: TP ga yetdi", "sl": "tugagan: SL ga yetdi"}
+
+
+def verdict(m5: dict | None, m15: dict | None) -> dict:
+    """Bitta umumiy xulosa: yo'nalishni M15 beradi, kirishni M5 tasdiqlaydi."""
+    out = {"side": None, "trade": None, "why": "Narx ma’lumoti hali yetarli emas."}
+    if not m5 or not m15:
+        return out
+    t = m15["setup"]["trade"]
+    t = t if t and t["state"] in ("wait", "open") else None
+    trend = {"up": "BUY", "down": "SELL"}.get(m15["trend"])
+    if t and trend and t["side"] != trend:
+        out["why"] = "M15 da yo‘nalish va sxema bir-biriga zid."
+        return out
+    side = t["side"] if t else trend
+    if not side:
+        out["why"] = "M15 da yo‘nalish aniq emas."
+        return out
+    out.update(side=side, trade=m5["setup"]["sides"].get(side), why="")
+    if not out["trade"]:
+        level = m5["setup"]["wait_buy" if side == "BUY" else "wait_sell"]
+        out["why"] = f"M15 {side} tomonda, lekin M5 da {side} sxemasi hali tasdiqlanmadi."
+        if level:
+            out["why"] += f" M5 sham {level:.2f} dan {'yuqorida' if side == 'BUY' else 'pastda'} yopilishi kerak."
+    return out
 
 
 def analyze(c: list[dict]) -> dict | None:
@@ -131,13 +155,13 @@ def analyze(c: list[dict]) -> dict | None:
             "setup": strategy(c)}
 
 
-def text(a: dict, when: str, stale: bool) -> str:
+def text(a: dict, when: str, stale: bool, v: dict) -> str:
     trend = {"up": "yuqoriga (cho‘qqi ham, tub ham ko‘tarilyapti)", "down": "pastga (cho‘qqi ham, tub ham pasayyapti)",
              "flat": "aniq emas (yon harakat)"}[a["trend"]]
     out = [f"📐 <b>XAU/USD tahlili</b> · M5 · {when}"]
     if stale:
         out.append("⚠️ Bu oxirgi mavjud narxlar: bozor yopiq yoki narx oqimi to‘xtagan.")
-    out.append(f"\nNarx: <b>{a['price']:.2f}</b>\nYo‘nalish: <b>{trend}</b>")
+    out.append(f"\nNarx: <b>{a['price']:.2f}</b>\nM5 yo‘nalishi: <b>{trend}</b>")
     if a["break"]:
         _, _, level, sg = a["break"]
         out.append(f"Oxirgi yorib o‘tish: {'yuqoriga' if sg > 0 else 'pastga'}, {level:.2f} darajasi")
@@ -149,17 +173,13 @@ def text(a: dict, when: str, stale: bool) -> str:
         out.append(f"Teng tublar (EQL): {a['eql'][2]:.2f}")
     for _, lo, hi, sg in a["fvg"]:
         out.append(f"{'Pastdan tayanch' if sg > 0 else 'Tepadan qarshilik'} bo‘shlig‘i (FVG): {lo:.2f}–{hi:.2f}")
-    t, out_wait = a["setup"]["trade"], []
+    t = v["trade"]
     if t:
-        out.append(f"\n<b>Strategiya: {t['side']}</b> ({STATES[t['state']]})\n"
+        out.append(f"\n<b>Xulosa: {v['side']}</b> (M15 yo‘nalishi, M5 tasdig‘i; {STATES[t['state']]})\n"
                    f"Kirish zonasi: <b>{t['zone'][0]:.2f}–{t['zone'][1]:.2f}</b>\n"
                    f"Kirish: {t['entry']:.2f}\nSL: {t['sl']:.2f}\nTP (chiqish): {t['tp']:.2f}")
-    if not t or t["state"] in ("tp", "sl"):
-        if a["setup"]["wait_sell"]:
-            out_wait.append(f"SELL uchun sham {a['setup']['wait_sell']:.2f} dan pastda yopilishi kerak")
-        if a["setup"]["wait_buy"]:
-            out_wait.append(f"BUY uchun sham {a['setup']['wait_buy']:.2f} dan yuqorida yopilishi kerak")
-        out.append("\nHozir yangi kirish yo‘q. " + ("; ".join(out_wait) or "Teng cho‘qqi yoki tub kutilyapti") + ".")
+    else:
+        out.append(f"\n<b>Xulosa: hozir kirish yo‘q.</b> {v['why']}")
     out.append("\nSignal emas. Bu sxema CPI kunlaridagi sinovda foyda bermagan.")
     return "\n".join(out)
 
