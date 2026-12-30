@@ -4005,7 +4005,6 @@ body{background:radial-gradient(120% 60% at 50% 0,#0d1a4d 0,#040818 62%) fixed #
 nav{background:rgba(6,11,36,.96);border-top:1px solid #2b4bb0;align-items:flex-end}
 nav button.mid{position:relative;flex:1.3;color:#cfe0ff;font-weight:800;letter-spacing:1px}
 nav button.mid i{display:block;width:62px;height:62px;margin-top:-34px;border-radius:20px;border:2px solid #38bdf8;background:#0d1a4d url(/video/volt.jpg) 50% 8%/150%;box-shadow:0 0 18px rgba(56,189,248,.75)}
-.back{border-radius:999px;border-color:var(--line)}
 .stage{position:relative;height:390px;margin:10px 12px;border:3px solid var(--bc);border-radius:28px;overflow:hidden;background:radial-gradient(90% 70% at 50% 35%,var(--bg2) 0,#060b22 75%);box-shadow:0 0 26px var(--bc),inset 0 0 34px rgba(0,0,0,.6)}
 .stage svg{position:absolute;inset:0;width:100%;height:100%}
 .stage img{position:absolute;left:50%;bottom:0;height:88%;transform:translateX(-50%);filter:drop-shadow(0 0 18px rgba(0,0,0,.7))}
@@ -4040,7 +4039,7 @@ nav button.mid i{display:block;width:62px;height:62px;margin-top:-34px;border-ra
 .tiles div.hl{border:2px solid var(--green);box-shadow:0 0 12px rgba(59,228,119,.35)}
 .tiles b.cy{color:#12d6f5}
 .two{display:flex;gap:8px;margin:10px 12px}.two .btn{margin:0}
-.back{margin:10px 12px 0;padding:8px 14px;background:transparent;border:1px solid var(--line);border-radius:4px;color:var(--text);font:inherit}
+.back{display:block;width:44px;height:44px;margin:10px 12px 0 auto;padding:0;border:2px solid #2a4796;border-radius:50%;background:#0a1238;color:#fff;font:inherit;font-size:18px;font-weight:800}
 .step{display:flex;gap:10px;border-top:1px solid var(--line);margin-top:10px;padding-top:10px}
 .step i{flex:none;font-style:normal;color:var(--green);font-weight:700}
 </style>
@@ -4431,7 +4430,7 @@ function robotList(d){
   [1, 2, 3].forEach(function(n){ var b = BOTS[n];
     h += '<tr data-bot="' + n + '"><td style="width:74px"><span class="ava">' + art(n, true) + '</span></td><td><b>' + b.name + '</b><div class="mute small">' + b.line + '</div></td><td class="small">' + (isOn(d, n) ? '<span class="up">● ULANGAN</span>' : '<span class="mute">○ ULANMAGAN</span>') + ' ›</td></tr>'; });
   h += '</table></div><div style="margin:0 14px"><button class="btn" data-bot="1" data-go="connect">Ulash</button></div>';
-  return h + '<div class="card"><b>VIDEO: HISOBNI ULASH</b><video controls playsinline preload="metadata" poster="/video/ulash.jpg?v=7" src="/video/ulash.mp4?v=7" style="width:100%;margin-top:12px;border-radius:4px;background:#000"></video></div>'
+  return h + '<div class="card"><b>VIDEO: HISOBNI ULASH</b><video controls playsinline preload="metadata" poster="/video/ulash.jpg?v=8" src="/video/ulash.mp4?v=8" style="width:100%;margin-top:12px;border-radius:4px;background:#000"></video></div>'
     + '<div class="card mute small">Savdo xavfli: pulingizni yo‘qotishingiz mumkin. O‘tgan natija kelajakdagi foydani kafolatlamaydi.</div>';
 }
 
@@ -4523,7 +4522,7 @@ function renderRobot(){
   if (term) { terminalHome(d); return; }
   if (!n) { view.innerHTML = robotList(d); return; }
   var b = BOTS[n];
-  h = '<button class="back" data-bot="0">← ORQAGA</button>' + hero(d, n) + '<div class="panel">' + panelTabs(n);
+  h = '<button class="back" data-bot="0" aria-label="Yopish">✕</button>' + hero(d, n) + '<div class="panel">' + panelTabs(n);
   if (st.pane === "stats") {
     h += statsPane(n);
   } else if (st.pane === "trades") {
