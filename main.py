@@ -42,6 +42,7 @@ import channels
 import tahlil
 import news_demo
 import shadow
+import zona
 from support_handlers import is_support_waiting, register_support_handlers
 
 load_dotenv()
@@ -96,6 +97,8 @@ BE_PULLBACK_PIPS = float(os.getenv("BE_PULLBACK_PIPS", "15"))
 PRE_ALERT_PIPS = float(os.getenv("PRE_ALERT_PIPS", "8"))
 SL_STEPS = (10, 15, 20)
 TP_PIPS = (100, 150, 200)
+ZONE_MAX_MIN = 3 * 24 * 60  # zona signali shuncha vaqt ochiq turadi
+BAR_DAYS = 7  # zona usuli uchun saqlanadigan M1 tarixi
 ZONE_PIPS = 3
 TWELVEDATA_API_KEY = os.getenv("TWELVEDATA_API_KEY", "").strip()
 PRICE_SYMBOL = os.getenv("PRICE_SYMBOL", "XAU/USD").strip()
@@ -719,6 +722,7 @@ GOLD_STATUS_LABEL = {
 GOLD_RESULT_KEYS = {"TP1", "TP2", "TP3", "BE", "SL", "CANCEL"}
 WIN_STATUSES = ("TP1", "TP2", "TP3")
 STRATEGY_LABEL = {
+    "ZONE": "Zonaga qaytish (M15 + M1 tasdiq)",
     "SWEEP": "Likvidlik tuzog‘i (bank manipulyatsiyasi)",
     "IMPULSE": "Impuls (kuchli harakat)",
     "NEWS": "News signal",
@@ -1381,7 +1385,7 @@ async def store_bar(bar: dict):
     else:
         BARS.append(bar)
     del BARS[:-300]
-    cutoff = (utc_now() - timedelta(days=3)).strftime(TS_FMT)
+    cutoff = (utc_now() - timedelta(days=BAR_DAYS)).strftime(TS_FMT)
     async with aiosqlite.connect(DB_NAME) as db:
         await db.execute(
             "INSERT OR REPLACE INTO bars (ts, o, h, l, c) VALUES (?, ?, ?, ?, ?)",
@@ -1736,36 +1740,41 @@ def detect_signal(bars: list[dict]) -> dict | None:
     return None
 
 
-def detect_prealert(bars: list[dict]) -> dict | None:
-    if len(bars) < 40:
-        return None
-    a = atr(bars)
-    if not a or a <= 0:
-        return None
-    last = bars[-1]
-    if last["h"] - last["l"] < 0.8 * a:
-        return None
-    ref = bars[-31:-1]
-    sw_hi, sw_lo = max(b["h"] for b in ref), min(b["l"] for b in ref)
-    near = PRE_ALERT_PIPS * PIP_SIZE
-    if sw_hi - last["c"] <= near and last["c"] >= sw_hi - near:
-        return {"side": "SELL", "level": sw_hi, "price": last["c"]}
-    if last["c"] - sw_lo <= near and last["c"] <= sw_lo + near:
-        return {"side": "BUY", "level": sw_lo, "price": last["c"]}
-    return None
+_zone_cache: tuple = (None, (None, None))
+
+
+async def zone_scan() -> tuple[dict | None, str | None]:
+    """Natija oxirgi sham o‘zgarmaguncha keshda turadi."""
+    global _zone_cache
+    key = (DB_NAME, *BARS[-1].values()) if BARS else None
+    if key and _zone_cache[0] == key:
+        return _zone_cache[1]
+    since = (utc_now() - timedelta(days=BAR_DAYS)).strftime(TS_FMT)
+    async with aiosqlite.connect(DB_NAME) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT * FROM bars WHERE ts >= ? ORDER BY ts", (since,))
+        rows = [dict(r) for r in await cur.fetchall()]
+    _zone_cache = (key, zona.scan(rows, TRADE_START_UTC, TRADE_END_UTC))
+    return _zone_cache[1]
 
 
 async def publish_auto_signal(det: dict) -> dict | None:
-    side, entry, s = det["side"], round(det["entry"], 2), det["sl_pips"]
+    side, entry = det["side"], round(det["entry"], 2)
     sgn = 1 if side == "BUY" else -1
-    sl = round(entry - sgn * s * PIP_SIZE, 2)
-    tp1, tp2, tp3 = (round(entry + sgn * p * PIP_SIZE, 2) for p in TP_PIPS)
+    if det["strategy"] == "ZONE":
+        sl, tp1, tp2 = (round(det[k], 2) for k in ("sl", "tp1", "tp2"))
+        tp3 = None
+    else:
+        sl = round(entry - sgn * det["sl_pips"] * PIP_SIZE, 2)
+        tp1, tp2, tp3 = (round(entry + sgn * p * PIP_SIZE, 2) for p in TP_PIPS)
     err = validate_levels(side, entry, sl, tp1, tp2)
     if err:
         log.warning("Avto-signal darajalari noto'g'ri: %s", err)
         return None
     z = ZONE_PIPS * PIP_SIZE
     zone_lo, zone_hi = (round(entry - z, 2), entry) if side == "BUY" else (entry, round(entry + z, 2))
+    if det["strategy"] == "ZONE":
+        zone_lo, zone_hi = (round(v, 2) for v in det["zone"])
     paper = 1 if await signal_mode() == "paper" else 0
     seq = 0
     if det["strategy"] != "NEWS":
@@ -1805,6 +1814,8 @@ async def open_auto_signal() -> dict | None:
 
 async def maybe_dolivka(sig: dict, det: dict):
     """Ochiq signal TP olmagan va yana o‘sha tomonga moment bo‘lsa, bir marta dolivka xabari."""
+    if sig.get("strategy") == "ZONE":
+        return
     if det["side"] != sig["side"] or sig["status"] != "OPEN" or sig.get("dolivka") or sig.get("be_sent"):
         return
     if (utc_now() - _parse_ts(sig["created_at"])).total_seconds() < SIGNAL_COOLDOWN_MIN * 60:
@@ -1870,7 +1881,8 @@ async def track_one(sig: dict, bar: dict):
         return
 
     age_min = (utc_now() - _parse_ts(sig["created_at"])).total_seconds() / 60
-    if age_min >= SIGNAL_MAX_MIN:
+    zoned = sig.get("strategy") == "ZONE"
+    if age_min >= (ZONE_MAX_MIN if zoned else SIGNAL_MAX_MIN):
         if status == "OPEN":
             pips = round(((c - entry) if buy else (entry - c)) / PIP_SIZE, 1)
             new, changed = await set_gold_result(sig["id"], "EXP", pips=pips)
@@ -1880,7 +1892,7 @@ async def track_one(sig: dict, bar: dict):
             await update_signal_fields(sig["id"], live=0)
         return
 
-    if status == "OPEN" and not sig.get("be_sent"):
+    if status == "OPEN" and not sig.get("be_sent") and not zoned:
         extreme = h if buy else l
         prev = sig["mfe"] if sig.get("mfe") is not None else entry
         mfe = max(prev, extreme) if buy else min(prev, extreme)
@@ -1943,11 +1955,7 @@ async def engine_step():
     now = utc_now()
     if not await can_enter():
         return
-    current = await open_auto_signal()
-    if current:
-        det = detect_signal(BARS)
-        if det:
-            await maybe_dolivka(current, det)
+    if await open_auto_signal():
         return
     todays = await count_today_auto()
     if len(todays) >= MAX_SIGNALS_PER_DAY or sum(s["status"] == "SL" for s in todays) >= MAX_SL_PER_DAY:
@@ -1956,12 +1964,12 @@ async def engine_step():
         last = max(_parse_ts(s["created_at"]) for s in todays)
         if (now - last).total_seconds() < SIGNAL_COOLDOWN_MIN * 60:
             return
-    det = detect_signal(BARS)
+    det, waiting = await zone_scan()
     if det:
         await publish_auto_signal(det)
         return
-    pre = detect_prealert(BARS)
-    if pre:
+    if waiting:
+        pre = {"side": waiting}
         sent = (await get_setting("prealert_sides", "") or "").split(",")
         if pre["side"] not in sent:
             await set_setting("prealert_sides", ",".join([*filter(None, sent), pre["side"]]))
@@ -4190,7 +4198,7 @@ function mt5Card(m){
 }
 
 var HOW = {
-  1: ["Bot oltin narxini kuzatadi: likvidlik yig‘ilishi, kuchli impuls yoki muhim yangilik.", "Shart yig‘ilsa signal chiqadi va ulangan hisobingizda savdo SL va TP bilan ochiladi.", "Narx foydaga yurib ortga qaytsa, SL kirish narxiga ko‘chiriladi.", "TP1 dan oldin shu tomonga yana kuchli harakat bo‘lsa, bir marta dolivka ochiladi.", "Savdo TP1, SL yoki 3 soat tugashi bilan yopiladi. Keyin robot keyingi signalni kutadi.", "Telefondan ulangan robot: mablag‘ bir kunda 5% kamaysa, ertagacha yangi savdo ochmaydi."],
+  1: ["Bot oltinning 15 daqiqalik grafigida narx oldingi cho‘qqi yoki tubni yorib o‘tishini kuzatadi.", "Harakat boshlangan joy zona deb belgilanadi va narx shu zonaga qaytishi kutiladi.", "Zonada 1 daqiqalik grafik kerakli tomonga burilsa signal chiqadi va ulangan hisobingizda savdo SL va TP bilan ochiladi.", "SL zona ortida turadi, TP1 esa SL masofasining 2 barobari.", "Savdo TP1, SL yoki 3 kun tugashi bilan yopiladi. Keyin robot keyingi signalni kutadi.", "Telefondan ulangan robot: mablag‘ bir kunda 5% kamaysa, ertagacha yangi savdo ochmaydi."],
   2: ["VOLT alohida hisobingizda M1 grafikni kuzatadi.", "Narx ikki marta bir cho‘qqiga (yoki tubga) chiqib, keyin yorib o‘tishini kutadi: bu likvidlik yig‘ilishi.", "Qolgan bo‘shliqqa (FVG) narx qaytganda savdo ochadi. SL cho‘qqi ortida, TP undan 2 baravar uzoq.", "Kuniga 30 tagacha savdo. Ketma-ket 3 zarardan keyin 30 daqiqa dam oladi. Mablag‘ 5% kamaysa, ertagacha to‘xtaydi.", "Dushanba–juma 12:00–01:00 (Toshkent), muhim yangilik paytida kirmaydi."],
   3: ["NITRO alohida hisobingizda M5 grafikni kuzatadi.", "Sxema VOLT bilan bir xil: teng cho‘qqi yoki tub, yorib o‘tish, FVG ga qaytish, TP 1:2.", "Lotni o‘zi hisoblaydi: har savdoda mablag‘ning 25% ini xavfga qo‘yadi (eng kichik lot 0.01).", "Kuniga 10 tagacha savdo. Ketma-ket 3 zarardan keyin 30 daqiqa dam oladi. Mablag‘ 50% kamaysa, ertagacha to‘xtaydi.", "Bir necha zarar hisobni deyarli bo‘shatishi mumkin."]
 };
@@ -4333,7 +4341,7 @@ function levels(d){
   var g = d.chart;
   if (!g) {
     if (d.locked) { return '<div class="lvls mute">🔒 SL va TP faqat obunachilar uchun.</div>'; }
-    return '<div class="lvls mute">Hozir ochiq signal yo‘q. Signal chiqqanda SL va TP shu yerda turadi.' + (d.rules ? '<br>SL: ' + esc(d.rules.sl) + ' pip · TP: ' + esc(d.rules.tp) + ' pip' : '') + '</div>';
+    return '<div class="lvls mute">Hozir ochiq signal yo‘q. Signal chiqqanda SL va TP shu yerda turadi.' + (d.rules ? '<br>SL: ' + esc(d.rules.sl) + ' · TP: ' + esc(d.rules.tp) : '') + '</div>';
   }
   function cell(name, v, cls){ var diff = Math.abs(v - g.entry);
     return '<div><span class="mute">' + name + '</span><b class="' + cls + '">' + v.toFixed(2) + '</b>' + (diff ? '<span class="mute">' + (cls === "dn" ? "−" : "+") + diff.toFixed(2) + '$</span>' : '<span class="mute">' + esc(g.side) + '</span>') + '</div>'; }
@@ -4450,7 +4458,7 @@ function signalCards(d){
 }
 
 function rulesCard(d){
-  return '<div class="card"><b>Strategiya qoidalari</b><ul><li>SL: ' + esc(d.rules.sl) + ' pip. TP: ' + esc(d.rules.tp) + ' pip.</li><li>Muhim USD yangiligidan 30 daqiqa oldin va keyin texnik signal yo‘q.</li><li>Kuniga 3 ta SL dan keyin texnik signal to‘xtaydi.</li><li>Bir vaqtda bitta signal.</li></ul><div class="mute small" style="margin-top:8px">Bu moliyaviy maslahat emas.</div></div>';
+  return '<div class="card"><b>Strategiya qoidalari</b><ul><li>SL: ' + esc(d.rules.sl) + '. TP: ' + esc(d.rules.tp) + '.</li><li>Muhim USD yangiligidan 30 daqiqa oldin va keyin texnik signal yo‘q.</li><li>Kuniga 3 ta SL dan keyin texnik signal to‘xtaydi.</li><li>Sinovda (2024–2026 narxlari) bu usul nolga yaqin, ozgina zararda chiqqan.</li><li>Bir vaqtda bitta signal.</li></ul><div class="mute small" style="margin-top:8px">Bu moliyaviy maslahat emas.</div></div>';
 }
 
 function loadStats(){
@@ -4864,8 +4872,7 @@ async def robot_state() -> dict:
     elif not fresh or feed_frozen(BARS):
         state = "no_data"
     else:
-        pre = detect_prealert(BARS)
-        expected = pre["side"] if pre else None
+        expected = (await zone_scan())[1]
         state = "expected" if expected else "searching"
     return {
         "state": state,
@@ -5025,7 +5032,7 @@ async def api_robot(request):
         _, m5, ts = await load_analysis(5)
         _, m15, _ = await load_analysis(15)
         data["analysis"] = {**tahlil.verdict(m5, m15), "time": fmt_local_dt(ts) if ts else ""}
-    data["rules"] = {"sl": " / ".join(map(str, SL_STEPS)), "tp": " / ".join(map(str, TP_PIPS))}
+    data["rules"] = {"sl": "zona ortida", "tp": "SL ning 2 barobari"}
     return _api_json({"ok": True, **data})
 
 
@@ -5665,10 +5672,9 @@ START_TEXT = (
 )
 HELP_TEXT = (
     "ℹ️ <b>Bot qanday ishlaydi</b>\n\n"
-    "🥇 <b>Gold Signal</b> — oltin (XAU/USD) bo‘yicha oxirgi signal: BUY/SELL, kirish zonasi, SL va TP1/TP2/TP3.\n"
-    "Bot bozorni kuzatadi: kuchli harakat yoki bank manipulyatsiyasi (likvidlik yig‘ish) belgisi bo‘lsa, signal avtomatik keladi. "
-    "Kirishdan 1–2 daqiqa oldin ogohlantirish yuboriladi.\n"
-    "🛡 Narx foydadan qaytsa, “bez ubitka qiling” xabari keladi.\n\n"
+    "🥇 <b>Gold Signal</b> — oltin (XAU/USD) bo‘yicha oxirgi signal: BUY/SELL, kirish zonasi, SL va TP.\n"
+    "Bot bozorni kuzatadi: narx kuchli harakatdan keyin o‘sha harakat boshlangan zonaga qaytib burilsa, signal avtomatik keladi. "
+    "Zonaga yetganda oldindan ogohlantirish yuboriladi.\n\n"
     "📅 <b>Kunlik hisobot</b> — kun davomida nechta TP, SL, bez ubitka bo‘lgani va pip natijasi.\n\n"
     "🗓 <b>Haftalik newslar</b> — bugungi va shu haftadagi muhim iqtisodiy yangiliklar kalendari (🔴 juda muhim, 🟠 muhim), "
     "shuningdek yangilikdan keyin oltin qanday yurgani va AI taxmini. "
