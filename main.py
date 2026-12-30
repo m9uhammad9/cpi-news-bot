@@ -4159,7 +4159,7 @@ function scalpCard(c, kind){
   if (!c.available) { return ""; }
   var h = '<div class="card"><b>⚡ ' + name + (kind === "razgon" ? ' · Razgon robot' : ' · Skalp robot') + '</b>';
   var off = '<button class="btn ghost" data-soff="' + kind + '">';
-  if (c.status === "on") { return h + '<p>✅ Ulangan: hisob ' + esc(c.login) + (kind === "razgon" ? '' : ', lot ' + esc(c.lot)) + '</p><p>Bugun: ' + esc(c.trades) + ' ta savdo, natija ' + esc(c.profit) + '</p>' + off + name + ' ni uzish</button></div>'; }
+  if (c.status === "on") { return h + '<p>✅ Ulangan: hisob ' + esc(c.login) + (kind === "razgon" ? '' : ', lot ' + esc(c.lot)) + '</p>' + (c.goal ? '<p>🏆 Maqsad: ' + esc(c.goal) + '</p>' : '') + '<p>Bugun: ' + esc(c.trades) + ' ta savdo, natija ' + esc(c.profit) + '</p>' + off + name + ' ni uzish</button></div>'; }
   if (c.status === "connecting" || c.status === "removing") { return h + '<p class="mute">⏳ ' + (c.status === "connecting" ? "Ulanmoqda, 1-3 daqiqa kuting…" : "Uzilmoqda…") + '</p>' + off + 'Bekor qilish</button></div>'; }
   var inp = ' style="width:100%;margin-top:8px;padding:14px;border-radius:14px;border:1px solid var(--line);background:#0c0d10;color:var(--text);font:inherit;font-size:16px"';
   if (c.status === "error") { h += '<p class="dn">' + esc(c.error) + '</p>'; }
@@ -4167,14 +4167,14 @@ function scalpCard(c, kind){
     + '<input data-s="login" inputmode="numeric" maxlength="12" placeholder="Hisob raqami" value="' + esc(st.scalp.login) + '"' + inp + '>'
     + '<input data-s="server" autocapitalize="off" placeholder="Server nomi" value="' + esc(st.scalp.server) + '"' + inp + '>'
     + '<input data-s="password" type="password" autocomplete="off" placeholder="Savdo paroli" value="' + esc(st.scalp.password) + '"' + inp + '>'
-    + (kind === "razgon" ? '<div class="mute small" style="margin-top:8px">Lotni robot o‘zi hisoblaydi: har savdoda butun mablag‘ xavfda.</div>' : '<input data-s="lot" inputmode="decimal" placeholder="Lot" value="' + esc(st.scalp.lot) + '"' + inp + '>')
+    + (kind === "razgon" ? '<select data-s="goal"' + inp + '><option value="5"' + (st.scalp.goal === "10" ? '' : ' selected') + '>Maqsad: balans 5x bo‘lganda to‘xtash</option><option value="10"' + (st.scalp.goal === "10" ? ' selected' : '') + '>Maqsad: balans 10x bo‘lganda to‘xtash</option></select><div class="mute small" style="margin-top:8px">Lotni robot o‘zi hisoblaydi: har savdoda butun mablag‘ xavfda.</div>' : '<input data-s="lot" inputmode="decimal" placeholder="Lot" value="' + esc(st.scalp.lot) + '"' + inp + '>')
     + '<button class="btn" data-son="' + kind + '">⚡ ' + name + ' ni ulash</button>'
     + '<div class="dn small" style="margin-top:8px">' + RISK[kind] + '</div></div>';
 }
 
 var RISK = {
   scalp: "Sinovda (2024–2026 narxlari, M1) bu sxema zarar qilgan. Foyda kafolatlanmaydi.",
-  razgon: "To‘liq razgon: bitta zararli savdo butun balansni yo‘qotadi. Trend usuli sinovda savdolarning uchdan ikki qismida zarar qilgan."
+  razgon: "To‘liq razgon: bitta zararli savdo butun balansni yo‘qotadi. Sinovda 5x ga 100 urinishdan 15 tasi, 10x ga 5 tasi yetgan, qolganlarida balans yo‘qolgan."
 };
 
 function mt5Card(m){
@@ -4202,7 +4202,7 @@ function mt5Card(m){
 var HOW = {
   1: ["Bot oltinning 15 daqiqalik grafigida narx oldingi cho‘qqi yoki tubni yorib o‘tishini kuzatadi.", "Harakat boshlangan joy zona deb belgilanadi va narx shu zonaga qaytishi kutiladi.", "Zonada 1 daqiqalik grafik kerakli tomonga burilsa signal chiqadi va ulangan hisobingizda savdo SL va TP bilan ochiladi.", "SL zona ortida turadi, TP1 esa SL masofasining 2 barobari.", "Savdo TP1, SL yoki 3 kun tugashi bilan yopiladi. Keyin robot keyingi signalni kutadi.", "Telefondan ulangan robot: mablag‘ bir kunda 5% kamaysa, ertagacha yangi savdo ochmaydi."],
   2: ["VOLT alohida hisobingizda M1 grafikni kuzatadi.", "Narx ikki marta bir cho‘qqiga (yoki tubga) chiqib, keyin yorib o‘tishini kutadi: bu likvidlik yig‘ilishi.", "Qolgan bo‘shliqqa (FVG) narx qaytganda savdo ochadi. SL cho‘qqi ortida, TP undan 2 baravar uzoq.", "Kuniga 30 tagacha savdo. Ketma-ket 3 zarardan keyin 30 daqiqa dam oladi. Mablag‘ 5% kamaysa, ertagacha to‘xtaydi.", "Dushanba–juma 12:00–01:00 (Toshkent), muhim yangilik paytida kirmaydi."],
-  3: ["NITRO alohida hisobingizda M5 grafikni kuzatadi.", "Cho‘qqi va tublardan trend chizig‘i tortadi. M5 sham chiziqni yorib yopilsa, savdo ochadi. SL oxirgi 10 sham ortida, TP undan 2 baravar uzoq.", "To‘liq razgon: lotni butun mablag‘ bo‘yicha hisoblaydi (eng kichik lot 0.01).", "Kuniga 10 tagacha savdo. Ketma-ket 3 zarardan keyin 30 daqiqa dam oladi. Kunlik zarar chegarasi yo‘q.", "Bitta zarar hisobni butunlay bo‘shatadi."]
+  3: ["NITRO alohida hisobingizda M5 grafikni kuzatadi.", "Cho‘qqi va tublardan trend chizig‘i tortadi. M5 sham chiziqni yorib yopilsa, savdo ochadi. SL oxirgi 10 sham ortida, TP undan 2 baravar uzoq.", "To‘liq razgon: lotni butun mablag‘ bo‘yicha hisoblaydi (eng kichik lot 0.01).", "Kuniga 10 tagacha savdo. Ketma-ket 3 zarardan keyin 30 daqiqa dam oladi. Kunlik zarar chegarasi yo‘q.", "Balans 5 yoki 10 barobar bo‘lsa (o‘zingiz tanlaysiz), to‘xtaydi va hisobni uzadi.", "Bitta zarar hisobni butunlay bo‘shatadi."]
 };
 var BOTS = {
   1: {name:"AURUM", sub:"XAUUSD · Barqaror robot", line:"Barqaror: bitta aniq savdo", tag:"BARQAROR", c:"#f5c542", c2:"#4a3a06", body:["#6b5410","#ffe58a","#d4a728","#4d3b08"]},
@@ -5041,6 +5041,7 @@ async def api_robot(request):
             "error": row["error"] if row else None,
             "login": row["login"] if row else None,
             "lot": row["lot"] if row else None,
+            "goal": f"${row['base']:.0f} → ${row['base'] * row['goal']:.0f} ({row['goal']}x)" if row and row.get("base") else None,
             "trades": row["day_trades"] if today else 0,
             "profit": round(row["equity"] - row["day_start"], 2) if today else 0,
         }
@@ -5556,6 +5557,10 @@ async def api_scalp_connect(request):
             f"INSERT OR REPLACE INTO {table} (user_id, broker, login, lot, status) VALUES (?, ?, ?, ?, 'connecting')",
             (uid, broker, login, lot),
         )
+        if bot.get("goal"):
+            goal = str(body.get("goal", ""))
+            goal = int(goal) if goal in map(str, mt5_scalp.GOALS) else mt5_scalp.GOALS[0]
+            await db.execute(f"UPDATE {table} SET goal = ? WHERE user_id = ?", (goal, uid))
         await db.commit()
     _spawn(
         mt5_cloud.connect(

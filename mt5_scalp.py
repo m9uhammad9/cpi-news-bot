@@ -6,6 +6,7 @@ Admin bo'lmaganlar uchun faqat demo hisobda ishlaydi.
 """
 import asyncio
 import logging
+import math
 import time
 
 import aiosqlite
@@ -26,6 +27,7 @@ MIN_SL = 0.50  # $: bundan yaqin SL spred ichida qoladi
 MAX_SPREAD = 0.30
 LOSS_STREAK = 3  # ketma-ket shuncha zarardan keyin tanaffus
 PAUSE = 1800  # soniya
+GOALS = (5, 10)  # NITRO: balans necha barobar bo‘lganda to‘xtaydi
 DEMO = "ACCOUNT_TRADE_MODE_DEMO"
 
 _before: dict[tuple, float] = {}  # savdo ochilishidan oldingi mablag‘
@@ -60,6 +62,7 @@ def trend_setup(candles: list[dict]) -> dict | None:
 
 BOTS["scalp"]["setup"] = setup
 BOTS["razgon"]["setup"] = trend_setup
+BOTS["razgon"]["goal"] = True
 
 
 def lot_for(bot: dict, equity: float, sl: float, lot: float) -> float:
@@ -79,8 +82,10 @@ async def init(db_path: str):
                 "day TEXT, day_trades INTEGER NOT NULL DEFAULT 0, day_start REAL, equity REAL, last_key TEXT)"
             )
             cur = await db.execute(f"PRAGMA table_info({table})")
-            if "last_key" not in {r[1] for r in await cur.fetchall()}:
-                await db.execute(f"ALTER TABLE {table} ADD COLUMN last_key TEXT")
+            cols = {r[1] for r in await cur.fetchall()}
+            for col, kind in (("last_key", "TEXT"), ("goal", "INTEGER"), ("base", "REAL")):
+                if col not in cols:
+                    await db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {kind}")
             await db.execute(
                 f"UPDATE {table} SET status = 'error', error = 'Ulanish uzilib qoldi, qayta urinib ko‘ring' "
                 "WHERE status = 'connecting'"
@@ -123,6 +128,24 @@ async def step(session, db_path: str, kind: str, row: dict, day: str, signal: di
         return
     mine = [p for p in positions if p.get("magic") == magic]
     now = time.monotonic()
+    goal = None
+    if bot.get("goal"):
+        if row.get("base") is None:
+            info = await get("/account-information")
+            if not info or info["equity"] <= 0:
+                return
+            await save(base=info["equity"], goal=row.get("goal") or GOALS[0])
+        goal = row["base"] * row["goal"]
+        if not mine:
+            info = await get("/account-information")
+            if not info:
+                return
+            if info["equity"] >= goal:
+                await cloud.disconnect(db_path, uid, table)
+                _before.pop(me, None)
+                await notify(uid, f"🏆 {name} maqsadga yetdi: ${row['base']:.2f} → ${info['equity']:.2f} "
+                                  f"({row['goal']}x). Robot to‘xtadi va hisob uzildi. Qayta boshlash uchun yana ulang.")
+                return
     if not mine and me in _before:
         info = await get("/account-information")
         if not info:
@@ -150,7 +173,10 @@ async def step(session, db_path: str, kind: str, row: dict, day: str, signal: di
     side = signal["side"]
     px, sgn = (quote["ask"], 1) if side == "BUY" else (quote["bid"], -1)
     lot = lot_for(bot, info["equity"], signal["sl"], row["lot"])
-    sl, tp = round(px - sgn * signal["sl"], 2), round(px + sgn * signal["tp"], 2)
+    dist = signal["tp"]
+    if goal:  # maqsad yaqin bo‘lsa, TP aynan maqsad narxiga qo‘yiladi
+        dist = min(dist, max(MIN_SL, math.ceil((goal - info["equity"]) / (lot * 100) * 100) / 100))
+    sl, tp = round(px - sgn * signal["sl"], 2), round(px + sgn * dist, 2)
     # avval yozib qo‘yiladi: javob yo‘qolsa ham shu sxema bo‘yicha ikki marta ochilmaydi
     await save(day_trades=row["day_trades"] + 1, last_key=signal["key"])
     status, res = await cloud._request(session, "POST", base + "/trade", {
