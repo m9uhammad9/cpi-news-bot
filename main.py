@@ -4220,9 +4220,9 @@ function chartSvg(d){
   if (all.length < 2) { return '<p class="mute small">' + (st.sig ? "Bu signal vaqtidagi narxlar saqlanmagan." : "Grafik uchun narxlar yig‘ilyapti.") + '</p>'; }
   var W = Math.max((view.clientWidth || 390), 260), H = Math.round(Math.max(320, (window.innerHeight || 700) * (st.big ? .78 : .56))), R = 58, T = 6, B = 18, pw = W - R, ph = H - T - B;
   var n = Math.max(10, Math.floor(pw / st.zoom));
-  st.off = Math.max(-Math.floor(n * .7), Math.min(st.off, all.length - Math.min(10, all.length)));
+  st.off = Math.max(-Math.floor(n * (st.mode === "an" ? .3 : .7)), Math.min(st.off, all.length - Math.min(10, all.length)));
   var off = Math.round(st.off), empty = Math.max(0, -off), end = all.length - Math.max(0, off), v = all.slice(Math.max(0, end - (n - empty)), end), step = pw / Math.max(v.length + empty, Math.min(n, 30)), lv = [], sg = st.mode === "an" ? null : d.chart, tr = st.mode === "an" ? setupOf(d) : null;
-  var zones = tr ? [[tr.zone, tr.side + " kirish zonasi", tr.side === "BUY" ? "#00e08a" : "#ff5d5d"]] : [];
+  var zones = tr && tr.zone ? [[tr.zone, tr.side + " kirish zonasi", tr.side === "BUY" ? "#00e08a" : "#ff5d5d"]] : [];
   if (tr) { lv = [["KIRISH", tr.entry, "#e6f4ee"], ["SL", tr.sl, "#ff5d5d"], ["TP", tr.tp, "#00e08a"]]; }
   if (sg) { lv = [["KIRISH", sg.entry, "#e6f4ee"], ["SL", sg.sl, "#ff5d5d"], ["TP1", sg.tp1, "#00e08a"], ["TP2", sg.tp2, "#00e08a"], ["TP3", sg.tp3, "#00e08a"]].filter(function(x){ return x[1] !== null; }); }
   var lo = Infinity, hi = -Infinity;
@@ -4271,7 +4271,7 @@ function chartSvg(d){
       trend += '<text class="lv" x="' + Math.max(48, Math.min(pw - 48, x2)).toFixed(1) + '" y="' + (+y(l.end[1]) + (top ? -9 : 17)).toFixed(1) + '" text-anchor="middle" fill="' + col + '">' + name + '</text>';
     });
     if (tr) {
-      var cx = xAt(tr.t + 300 - st.tf * 60), ly = y(tr.level), up = tr.side === "BUY", tx = Math.max(46, Math.min(pw - 46, cx)), ty = +ly + (up ? -28 : 12);
+      var cx = xAt(tr.t + 300 - st.tf * 60), ly = y(tr.level), up = tr.side === "BUY", tx = Math.max(135, Math.min(pw - 46, cx)), ty = +ly + (up ? 12 : -28);
       trend += '<path d="M' + Math.max(0, cx - 70).toFixed(1) + ' ' + ly + 'H' + cx.toFixed(1) + '" stroke="#fff" stroke-width="1.5" stroke-dasharray="4 3"/>'
         + '<circle cx="' + cx.toFixed(1) + '" cy="' + ly + '" r="6" fill="none" stroke="#ffd23f" stroke-width="2.5"/>'
         + '<rect x="' + (tx - 43).toFixed(1) + '" y="' + ty.toFixed(1) + '" width="86" height="17" rx="5" fill="#ffd23f"/>'
@@ -4390,17 +4390,15 @@ function levels(d){
 function setupOf(d){ return (d.analysis && d.analysis.trade) || null; }
 function analysisBox(a){
   if (!a) { return '<div class="sigbox">Tahlil uchun narx ma’lumoti hali yetarli emas.</div>'; }
-  var t = a.trade, h = '<div class="sigbox"><div class="mute small">Umumiy xulosa (M1, M5, M15 uchun bitta)</div>';
+  var t = a.trade, h = '<div class="sigbox"><div class="mute small">Xulosa (M5 bo‘yicha)</div>';
   if (t) {
-    var names = {wait: "narx kirish zonasiga qaytishi kutilyapti", open: "narx zonaga kirdi, savdo ochiq"};
-    h += '<div class="' + (t.side === "BUY" ? "up" : "dn") + '"><b>' + t.side + '</b> · ' + names[t.state] + '</div>'
-      + '<div class="small">Yo‘nalish M15 bo‘yicha, M5 tasdiqladi.</div>'
-      + '<div class="grid3"><div><span class="mute">KIRISH</span><b>' + t.entry.toFixed(2) + '</b></div><div><span class="mute">SL</span><b class="dn">' + t.sl.toFixed(2) + '</b></div><div><span class="mute">TP (chiqish)</span><b class="up">' + t.tp.toFixed(2) + '</b></div></div>'
-      + '<div>Kirish zonasi: ' + t.zone[0].toFixed(2) + ' – ' + t.zone[1].toFixed(2) + '</div>';
+        h += '<div class="' + (t.side === "BUY" ? "up" : "dn") + '"><b>' + t.side + ' TASDIQ</b></div>'
+      + '<div class="small">M5 sham trend chizig‘ini yorib yopildi.</div>'
+      + '<div class="grid3"><div><span class="mute">KIRISH</span><b>' + t.entry.toFixed(2) + '</b></div><div><span class="mute">SL</span><b class="dn">' + t.sl.toFixed(2) + '</b></div><div><span class="mute">TP (chiqish)</span><b class="up">' + t.tp.toFixed(2) + '</b></div></div>';
   } else {
     h += '<div><b>Hozir kirish yo‘q</b></div><div>' + esc(a.why) + '</div>';
   }
-  return h + '<div class="mute small">' + esc(a.time) + ' holatiga. Signal emas. Bu sxema CPI kunlaridagi sinovda foyda bermagan.</div></div>';
+  return h + '<div class="mute small">' + esc(a.time) + ' holatiga. Signal emas. Bu usul 2026-yil sentyabr–noyabr sinovida foyda bermagan.</div></div>';
 }
 
 function ticker(d){
@@ -5070,14 +5068,17 @@ async def api_robot(request):
     data["market_closed"] = not market_open(utc_now())
     if int(user["id"]) in ADMIN_IDS:  # tahlil hozircha faqat adminga
         candles, m5, ts = await load_analysis(5)
-        _, m15, _ = await load_analysis(15)
-        verdict = tahlil.verdict(m5, m15)
-        if verdict["trade"]:
-            verdict["trade"] = {**verdict["trade"], "t": _epoch(candles[verdict["trade"]["brk"]]["t"])}
+        verdict = tahlil.trend_verdict(candles)
+        drawn = {str(tf): trend_lines((await load_analysis(tf))[0]) for tf in (1, 5, 15)}
+        trade = verdict["trade"]
+        if trade:
+            broke = line_json(trade.pop("line"))
+            drawn["5"] = [x for x in drawn["5"] if x["key"] != broke["key"]] + [broke]
+            verdict["trade"] = {**trade, "t": _epoch(candles[trade["brk"]]["t"])}
         data["analysis"] = {
             **verdict,
             "time": fmt_local_dt(ts) if ts else "",
-            "lines": {str(tf): trend_lines((await load_analysis(tf))[0]) for tf in (1, 5, 15)},
+            "lines": drawn,
         }
     data["rules"] = {"sl": "zona ortida", "tp": "SL ning 2 barobari"}
     return _api_json({"ok": True, **data})
@@ -5392,12 +5393,16 @@ def _epoch(t: datetime) -> int:
     return int(t.replace(tzinfo=timezone.utc).timestamp())
 
 
-def trend_lines(candles: list[dict]) -> list[dict]:
+def line_json(x: dict) -> dict:
     def point(p):
         return [_epoch(p[0]), round(p[1], 2)]
 
-    return [{"key": x["key"], "broken": x["broken"], "a": point(x["a"]), "end": point(x["end"]),
-             "touch": [point(p) for p in x["touch"]]} for x in tahlil.lines(candles)]
+    return {"key": x["key"], "broken": x["broken"], "a": point(x["a"]), "end": point(x["end"]),
+            "touch": [point(p) for p in x["touch"]]}
+
+
+def trend_lines(candles: list[dict]) -> list[dict]:
+    return [line_json(x) for x in tahlil.lines(candles)]
 
 
 async def analysis_alert():
@@ -5405,12 +5410,13 @@ async def analysis_alert():
     candles, m5, ts = await load_analysis(5)
     if not ts or not market_open(utc_now()) or utc_now() - _parse_ts(ts) > timedelta(minutes=5):
         return
-    trade = tahlil.verdict(m5, (await load_analysis(15))[1])["trade"]
-    if not trade or trade["state"] not in ("wait", "open"):
+    trade = tahlil.trend_verdict(candles)["trade"]
+    if not trade or trade["brk"] < len(candles) - 3:  # faqat hozirgina yopilgan sham
         return
     key = f"{trade['side']}:{_epoch(candles[trade['brk']]['t'])}"
     sent = (await get_setting("analysis_alerts") or "").split(",")
-    if key in sent:
+    stamp = _epoch(candles[trade['brk']]['t'])
+    if key in sent or any(x and abs(stamp - int(x.split(":")[1])) < 3600 for x in sent):  # soatiga ko‘pi bilan bitta
         return
     await set_setting("analysis_alerts", ",".join([*sent[-30:], key]))
     kb = None
@@ -5420,7 +5426,7 @@ async def analysis_alert():
     for admin in ADMIN_IDS:
         try:
             await bot.send_message(
-                admin, f"🔔 Admin, terminalga kiring. Tahlilda {trade['side']} tasdig‘i chiqdi (M5).", reply_markup=kb)
+                admin, f"🔔 Admin, terminalga kiring. Trend chizig‘i yorildi: {trade['side']} tasdig‘i (M5), narx {trade['entry']:.2f}.", reply_markup=kb)
         except Exception as e:
             log.warning("Tahlil xabari yuborilmadi: %s", type(e).__name__)
 
@@ -5442,7 +5448,7 @@ async def send_analysis(target: Message):
         return
     last = _parse_ts(ts)
     stale = utc_now() - last > timedelta(minutes=10)
-    verdict = tahlil.verdict(result, (await load_analysis(15))[1])
+    verdict = tahlil.trend_verdict(candles)
     result["setup"]["trade"] = verdict["trade"]  # rasmda ham faqat tasdiqlangan kirish
     png = await asyncio.to_thread(tahlil.chart, candles, result)
     await target.answer_photo(BufferedInputFile(png, filename="tahlil.png"))

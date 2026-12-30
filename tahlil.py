@@ -197,6 +197,49 @@ def lines(c: list[dict]) -> list[dict]:
     return out
 
 
+def trend_verdict(c: list[dict] | None) -> dict:
+    """Trend chizig‘i oldindan chiziladi; M5 sham uni yorib yopilsa, tasdiq.
+
+    Kirish o‘sha yopilish narxida, SL oxirgi 10 sham uchidan narida, TP = 2R.
+    Narx TP tomonga 1R yurib bo‘lgan yoki 1 soatdan eskirgan tasdiq ko‘rsatilmaydi.
+    """
+    out = {"side": None, "trade": None, "why": "Narx ma’lumoti hali yetarli emas."}
+    if not c or len(c) < 32:
+        return out
+    last = len(c) - 2  # oxirgi yopilgan sham
+    for i in range(last, max(last - 12, 30), -1):
+        found = None
+        tol = 0.25 * sum(x["h"] - x["l"] for x in c[i - 29:i + 1]) / 30
+        for line in lines(c[:i + 1]):  # chiziq shu shamdan oldingi shamlardan
+            sg = 1 if line["key"] == "h" else -1
+            if not line["broken"] and sg * (c[i]["c"] - line["end"][1]) > tol:
+                found = (line, sg)
+        if not found:
+            continue
+        line, sg = found
+        entry = c[i]["c"]
+        ext = min(x["l"] for x in c[i - 9:i + 1]) if sg > 0 else max(x["h"] for x in c[i - 9:i + 1])
+        sl = ext - sg * 0.3
+        risk = abs(entry - sl)
+        after = c[i + 1:]
+        if any(sg * ((x["l"] if sg > 0 else x["h"]) - sl) <= 0 or sg * ((x["h"] if sg > 0 else x["l"]) - entry) >= risk
+               for x in after):
+            break  # eng yangi tasdiq tugagan yoki narx allaqachon ketgan
+        side = "BUY" if sg > 0 else "SELL"
+        trade = {"side": side, "state": "open", "entry": entry, "sl": sl, "tp": entry + 2 * sg * risk,
+                 "zone": None, "at": i, "brk": i, "level": line["end"][1], "line": dict(line, broken=True)}
+        return {"side": side, "trade": trade, "why": ""}
+    wait = []
+    tol = 0.25 * sum(x["h"] - x["l"] for x in c[-30:]) / 30
+    for line in lines(c):
+        if not line["broken"]:
+            sg = 1 if line["key"] == "h" else -1
+            wait.append(f"{'BUY' if sg > 0 else 'SELL'}: M5 sham {line['end'][1] + sg * tol:.2f} dan "
+                        f"{'yuqorida' if sg > 0 else 'pastda'} yopilsa")
+    out["why"] = "Kutilyapti. " + "; ".join(wait) if wait else "Hozir yaroqli trend chizig‘i yo‘q."
+    return out
+
+
 def text(a: dict, when: str, stale: bool, v: dict) -> str:
     trend = {"up": "yuqoriga (cho‘qqi ham, tub ham ko‘tarilyapti)", "down": "pastga (cho‘qqi ham, tub ham pasayyapti)",
              "flat": "aniq emas (yon harakat)"}[a["trend"]]
@@ -217,12 +260,11 @@ def text(a: dict, when: str, stale: bool, v: dict) -> str:
         out.append(f"{'Pastdan tayanch' if sg > 0 else 'Tepadan qarshilik'} bo‘shlig‘i (FVG): {lo:.2f}–{hi:.2f}")
     t = v["trade"]
     if t:
-        out.append(f"\n<b>Xulosa: {v['side']}</b> (M15 yo‘nalishi, M5 tasdig‘i; {STATES[t['state']]})\n"
-                   f"Kirish zonasi: <b>{t['zone'][0]:.2f}–{t['zone'][1]:.2f}</b>\n"
+        out.append(f"\n<b>Xulosa: {v['side']}</b> (M5 sham trend chizig‘ini yorib yopildi)\n"
                    f"Kirish: {t['entry']:.2f}\nSL: {t['sl']:.2f}\nTP (chiqish): {t['tp']:.2f}")
     else:
         out.append(f"\n<b>Xulosa: hozir kirish yo‘q.</b> {v['why']}")
-    out.append("\nSignal emas. Bu sxema CPI kunlaridagi sinovda foyda bermagan.")
+    out.append("\nSignal emas. Bu usul 2026-yil sentyabr–noyabr sinovida foyda bermagan.")
     return "\n".join(out)
 
 
@@ -244,10 +286,8 @@ def chart(c: list[dict], a: dict) -> bytes:
         ax.text(i - 1, hi, "FVG", color=col, fontsize=9, va="bottom")
     t = a["setup"]["trade"]
     if t and t["state"] in ("wait", "open"):
-        lo, hi = t["zone"]
         col = "#2ecc8f" if t["side"] == "BUY" else "#f0605d"
-        ax.add_patch(Rectangle((t["at"], lo), n - t["at"], hi - lo, color=col, alpha=0.3, zorder=0.5))
-        ax.text(t["at"], hi, f"{t['side']} kirish zonasi", color=col, fontsize=9, va="bottom")
+        ax.text(t["at"], t["level"], f"{t['side']} tasdiq", color=col, fontsize=9, va="bottom")
         for label, level, line in (("Kirish", t["entry"], "#ffffff"), ("SL", t["sl"], "#f0605d"), ("TP", t["tp"], "#2ecc8f")):
             ax.hlines(level, t["at"], n, color=line, linewidth=1.2)
             ax.text(n + 1, level, f"{label} {level:.2f}", color=line, fontsize=9, va="center")
