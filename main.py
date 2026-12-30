@@ -3965,7 +3965,7 @@ nav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.6;st
 body.term header{display:none}
 .chart{display:block;margin-top:6px;font-size:10px}
 #tvbox{overflow:hidden;height:64vh;min-height:380px;margin-top:8px}
-.ruler{position:absolute;left:6px;top:8px;padding:5px 8px;border:1px solid #2a4796;border-radius:9px;background:rgba(6,11,36,.85);font-size:11px;line-height:1.45;min-width:92px;pointer-events:none}.ruler>span{color:var(--mute);font-size:9px}.ruler div{display:flex;justify-content:space-between;gap:10px}#chartwrap{position:relative;-webkit-user-select:none;user-select:none}
+.ruler{position:absolute;left:6px;top:8px;padding:5px 8px;border:1px solid #2a4796;border-radius:9px;background:rgba(6,11,36,.85);font-size:11px;line-height:1.45;min-width:104px;pointer-events:none}.lots{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 3px;pointer-events:auto;touch-action:manipulation}.lots button{width:28px;height:26px;padding:0;border:1px solid #2a4796;border-radius:8px;background:#0d1a45;color:#fff;font-size:17px;line-height:1}.pos .lots{justify-content:center;gap:16px;margin:8px 0 0;font-size:14px}.pos .lots button{width:52px;height:36px;font-size:20px}.ruler>span{color:var(--mute);font-size:9px}.ruler div{display:flex;justify-content:space-between;gap:10px}#chartwrap{position:relative;-webkit-user-select:none;user-select:none}
 #axis{position:absolute;top:0;bottom:0;right:0;touch-action:none;cursor:ns-resize;-webkit-touch-callout:none}
 #chartbox{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}#chartbox *{pointer-events:none}
 .tfs{display:flex;gap:6px;margin-top:10px}.tfs .grow{flex:1}.tfs .chip{padding:4px 11px;font:inherit;font-size:12px}
@@ -4288,7 +4288,7 @@ function chartSvg(d){
   var used = [];
   lv.forEach(function(x){ h += '<path d="M0 ' + y(x[1]) + 'H' + pw + '" stroke="' + x[2] + '" stroke-dasharray="5 4"/>';
     var ty = +y(x[1]) - 3; if (used.some(function(u){ return Math.abs(u - ty) < 10; })) { return; } used.push(ty);
-    h += '<text class="lv" x="' + (pos && pos.open && !past(d) && ty < 108 ? 106 : 3) + '" y="' + ty + '" fill="' + x[2] + '">' + x[0] + ' ' + x[1].toFixed(2) + '</text>'; });
+    h += '<text class="lv" x="' + (pos && pos.open && !past(d) && ty < 122 ? 140 : 3) + '" y="' + ty + '" fill="' + x[2] + '">' + x[0] + ' ' + x[1].toFixed(2) + '</text>'; });
   if (x0 !== null && st.mode !== "an") {
     var buy = pos.side === "BUY", ac = buy ? "#00e08a" : "#ff5d5d", ax = Math.max(8, x0), ay = +y(pos.entry), dir = buy ? 1 : -1;
     var bx = Math.max(2, Math.min(pw - 92, ax - 45)), by = Math.max(T + 2, Math.min(T + ph - 50, ay + (buy ? 14 : -62)));
@@ -4314,17 +4314,18 @@ function chartSvg(d){
     var usd = function(price){ return (price - pos.entry) * (pos.side === "BUY" ? 1 : -1) * 100 * st.lot; };
     var t1 = sg ? sg.tp1 : pos.entry + (pos.entry - pos.sl), t2 = sg ? sg.tp2 : pos.tp1;
     var rows = [["SL", pos.sl], ["Hozir", all[all.length - 1][4]], ["TP1", t1], ["TP2", t2]].filter(function(x){ return x[1] !== null; });
-    h += '<div class="ruler"><span>' + st.lot + ' lot</span>' + rows.map(function(x){ var q = usd(x[1]); return '<div><span>' + x[0] + '</span><b class="' + tone(q) + '">' + money(q) + '</b></div>'; }).join("") + '</div>';
+    h += '<div class="ruler">' + lotStep() + rows.map(function(x){ var q = usd(x[1]); return '<div><span>' + x[0] + '</span><b class="' + tone(q) + '">' + money(q) + '</b></div>'; }).join("") + '</div>';
   }
   st.shown = {v: v, step: step, w: W, h: T + ph, ph: ph};
   return h;
 }
 // 1 lot oltin = 100 unsiya, $1 harakat 0.01 lotda $1
+function lotStep(){ return '<p class="lots"><button data-lot="-1" aria-label="Lotni kamaytirish">−</button><span>' + st.lot + ' lot</span><button data-lot="1" aria-label="Lotni oshirish">+</button></p>'; }
 function posPanel(p, price){
   var v = (price - p.entry) * (p.side === "BUY" ? 1 : -1) * 100 * st.lot;
   return '<div class="pos"><b class="' + (p.side === "BUY" ? "up" : "dn") + '">' + p.side + ' · XAUUSD</b><b class="pl ' + tone(v) + '">' + money(v) + '</b>'
     + '<div class="g3"><div><span>KIRISH</span>' + p.entry.toFixed(2) + '</div><div><span>NARX</span>' + price.toFixed(2) + '</div></div>'
-    + '<button data-lot="1">Lot: ' + st.lot + ' ⇅</button><div class="mute" style="font-size:9px;margin-top:4px">Narxdan hisoblangan, sizning hisobingiz emas</div></div>';
+    + lotStep() + '<div class="mute" style="font-size:9px;margin-top:4px">Narxdan hisoblangan, sizning hisobingiz emas</div></div>';
 }
 function left(){ var p = st.tf * 60, s = p - Math.floor(Date.now() / 1000) % p; return (s / 60 < 10 ? "0" : "") + Math.floor(s / 60) + ":" + (s % 60 < 10 ? "0" : "") + s % 60; }
 setInterval(function(){ var e = document.getElementById("left"); if (e) { e.textContent = left(); } }, 1000);
@@ -4339,9 +4340,14 @@ function crosshair(e){
   document.getElementById("ohlc").textContent = ohlc(s.v[i]);
 }
 
+function anPanel(d){
+  var t = setupOf(d), a = (d.candles || {})[st.tf] || [];
+  return t && a.length ? posPanel({side: t.side, entry: t.entry, sl: t.sl, tp1: t.tp}, a[a.length - 1][4]).replace('class="pos"', 'class="pos below"') : "";
+}
 function redraw(){
   var box = document.getElementById("chartbox"); if (!box || !st.robot) { return; }
   box.innerHTML = chartSvg(st.robot);
+  var ap = document.getElementById("anpos"); if (ap) { ap.innerHTML = anPanel(st.robot); }
   var v = st.shown.v;
   document.getElementById("ohlc").textContent = ohlc(v[v.length - 1]);
 }
@@ -4351,7 +4357,7 @@ function inChart(e){ return e.target.closest && e.target.closest("#chartwrap"); 
 function onAxis(e){ return e.target.id === "axis"; }
 function spread(){ var p = Object.keys(touches).map(function(k){ return touches[k]; }); return p.length > 1 ? Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y) : 0; }
 document.addEventListener("pointerdown", function(e){
-  if (!inChart(e)) { return; }
+  if (!inChart(e) || e.target.closest(".lots")) { return; }
   e.preventDefault();
   touches[e.pointerId] = {x: e.clientX, y: e.clientY};
   grab = {x: e.clientX, y: e.clientY, axis: onAxis(e), off: st.off, zoom: st.zoom, yz: st.yz, yo: st.yo, far: spread()};
@@ -4373,7 +4379,7 @@ function release(e){
   var k = Object.keys(touches)[0];
   grab = k ? {x: touches[k].x, y: touches[k].y, yz: st.yz, yo: st.yo, off: st.off, zoom: st.zoom, far: 0} : null;
 }
-document.addEventListener("dblclick", function(e){ if (inChart(e)) { st.yz = 1; st.yo = 0; st.off = 0; redraw(); } });
+document.addEventListener("dblclick", function(e){ if (inChart(e) && !e.target.closest(".lots")) { st.yz = 1; st.yo = 0; st.off = 0; redraw(); } });
 document.addEventListener("pointerup", release);
 document.addEventListener("pointercancel", release);
 document.addEventListener("wheel", function(e){ if (inChart(e)) { e.preventDefault(); zoomBy(e.deltaY < 0 ? 1.15 : 1 / 1.15); } }, {passive: false});
@@ -4414,7 +4420,7 @@ function ticker(d){
   if (st.mode === "an" && setupOf(d)) { var s0 = setupOf(d); h += '<div class="tasdiq ' + (s0.side === "BUY" ? "up" : "dn") + '">' + (s0.side === "BUY" ? "▲ " : "▼ ") + s0.side + ' TASDIQ · ' + hhmm(s0.t) + ' · ' + s0.entry.toFixed(2) + '</div>'; }
   if (v.length > 1) { h += '<div id="ohlc" class="mute">' + ohlc(st.shown.v[st.shown.v.length - 1]) + '</div>'; }
   h += '<div id="chartwrap"><div id="chartbox">' + chart + '</div>' + (v.length > 1 ? '<div id="axis" style="width:' + (58 / st.shown.w * 100).toFixed(1) + '%" aria-label="Narx shkalasi"></div>' : '') + '</div>';
-  if (st.mode === "an") { var t0 = setupOf(d), a0 = (d.candles || {})[st.tf] || []; if (t0 && a0.length) { h += posPanel({side: t0.side, entry: t0.entry, sl: t0.sl, tp1: t0.tp}, a0[a0.length - 1][4]).replace('class="pos"', 'class="pos below"'); } return h + analysisBox(d.analysis) + '</div>'; }
+  if (st.mode === "an") { h += '<div id="anpos">' + anPanel(d) + '</div>'; return h + analysisBox(d.analysis) + '</div>'; }
   h += levels(d);
   var g = d.chart;
   if (g) {
@@ -4667,7 +4673,10 @@ document.addEventListener("click", function(e){
   if (!t) { return; }
   if (t.hasAttribute("data-tab")) { setTab(t.getAttribute("data-tab")); }
   else if (t.hasAttribute("data-bot")) { var to = parseInt(t.getAttribute("data-bot"), 10); st.pane = t.getAttribute("data-go") || "trades"; st.bot = to; renderRobot(); window.scrollTo(0, 0); if (to) { loadStats(); } }
-  else if (t.hasAttribute("data-lot")) { st.lot = {0.01: 0.05, 0.05: 0.1, 0.1: 1, 1: 0.01}[st.lot]; redraw(); }
+  else if (t.hasAttribute("data-lot")) {
+    // 0.1 gacha 0.01 dan, 1 gacha 0.1 dan, undan keyin 1 dan
+    var dir = +t.getAttribute("data-lot"), l = st.lot, stp = (dir > 0 ? l < .1 : l <= .1) ? .01 : (dir > 0 ? l < 1 : l <= 1) ? .1 : 1;
+    st.lot = Math.round(Math.max(.01, Math.min(10, l + dir * stp)) * 100) / 100; redraw(); }
   else if (t.hasAttribute("data-mode")) { st.mode = t.getAttribute("data-mode"); if (st.mode === "an") { st.tf = "5"; st.off = -14; st.yz = 1; st.yo = 0; } if (st.mode === "sig" && st.robot && st.robot.chart && st.robot.chart.open) { st.off = -14; } if (st.mode !== "sig" && st.sig) { st.sig = 0; st.robot = null; loading(); loadRobot(); } else { view.innerHTML = ""; renderRobot(); } }
   else if (t.hasAttribute("data-sig")) { st.mode = "sig"; st.sig = parseInt(t.getAttribute("data-sig"), 10); st.off = 0; st.yz = 1; st.yo = 0; st.autotf = true; st.robot = null; setTab("terminal"); }
   else if (t.hasAttribute("data-live")) { st.mode = "tv"; st.sig = 0; st.off = 0; st.yz = 1; st.yo = 0; st.autotf = true; loadRobot(); }
