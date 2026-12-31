@@ -342,6 +342,10 @@ async def init_db():
             "CREATE TABLE IF NOT EXISTS bars (ts TEXT PRIMARY KEY, o REAL NOT NULL, h REAL NOT NULL, l REAL NOT NULL, c REAL NOT NULL)"
         )
         await db.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        await db.execute(
+            "CREATE TABLE IF NOT EXISTS analysis_trades (t INTEGER PRIMARY KEY, side TEXT NOT NULL, entry REAL NOT NULL, "
+            "sl REAL NOT NULL, tp REAL NOT NULL, result TEXT, pips REAL)"
+        )
         await db.execute("CREATE TABLE IF NOT EXISTS robot_downloads (user_id INTEGER, platform TEXT, at TEXT)")
         await db.execute(
             "CREATE TABLE IF NOT EXISTS mt5_accounts (user_id INTEGER PRIMARY KEY, broker TEXT NOT NULL, account TEXT NOT NULL, "
@@ -4459,7 +4463,18 @@ function analysisBox(a){
   } else {
     h += '<div><b>Hozir kirish yo‘q</b></div><div>' + esc(a.why) + '</div>';
   }
-  return h + '<div class="mute small">' + esc(a.time) + ' holatiga. Signal emas. Bu usul 2026-yil sentyabr–noyabr sinovida foyda bermagan.</div></div>';
+  return h + '<div class="mute small">' + esc(a.time) + ' holatiga. Signal emas. Bu usul 2026-yil sentyabr–noyabr sinovida foyda bermagan.</div>' + signalLog(a.history) + '</div>';
+}
+function signalLog(x){
+  if (!x) { return ""; }
+  var n = x.count, other = (n.REV || 0) + (n.EXP || 0), name = {TP: "✅ TP oldi", SL: "❌ SL oldi", BE: "➖ Bezubitka", REV: "⚠️ Teskari tasdiq", EXP: "⌛ Vaqt tugadi"};
+  var h = '<div class="mute small" style="margin-top:14px">Signallar tarixi: jami ' + x.total + '</div>';
+  if (!x.total) { return h + '<div class="small">Hali signal yozilmagan.</div>'; }
+  h += '<div class="small"><b class="up">TP ' + (n.TP || 0) + '</b> · <b class="dn">SL ' + (n.SL || 0) + '</b> · bezubitka ' + (n.BE || 0) + ' · boshqa ' + other + (n.OPEN ? ' · ochiq ' + n.OPEN : '') + '</div>';
+  return h + x.items.map(function(r){
+    var d = new Date(r.t * 1000), day = ("0" + d.getDate()).slice(-2) + "." + ("0" + (d.getMonth() + 1)).slice(-2), p = r.pips;
+    return '<div class="small" style="display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid var(--line)"><span>' + day + ' ' + hhmm(r.t) + ' · ' + r.side + ' ' + r.entry.toFixed(2) + '</span><b style="font-size:13px;white-space:nowrap" class="' + (p > 0 ? "up" : p < 0 ? "dn" : "") + '">'
+      + (r.result ? name[r.result] + (p === null ? "" : " " + (p > 0 ? "+" : "") + Math.round(p) + " pips") : "⏳ Ochiq") + '</b></div>'; }).join("");
 }
 
 function ticker(d){
@@ -5145,6 +5160,7 @@ async def api_robot(request):
             **verdict,
             "time": fmt_local_dt(ts) if ts else "",
             "lines": drawn,
+            "history": await analysis_history(),
         }
     data["rules"] = {"sl": "zona ortida", "tp": "SL ning 2 barobari"}
     return _api_json({"ok": True, **data})
@@ -5472,6 +5488,28 @@ def trend_lines(candles: list[dict]) -> list[dict]:
 
 
 ANALYSIS_MAX_MIN = 240
+ANALYSIS_SL_PIPS = 50  # tahlil signalida SL bundan katta bo‘lmaydi
+
+
+async def analysis_record(cur: dict, result: str | None = None, pips: float | None = None):
+    """Signallar tarixi: ochilganda yoziladi, yopilganda natijasi qo‘shiladi."""
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute("INSERT OR IGNORE INTO analysis_trades (t, side, entry, sl, tp) VALUES (?, ?, ?, ?, ?)",
+                         (cur["t"], cur["side"], cur["entry"], cur["sl"], cur["tp"]))
+        if result:
+            await db.execute("UPDATE analysis_trades SET result = ?, pips = ? WHERE t = ? AND result IS NULL",
+                             (result, pips, cur["t"]))
+        await db.commit()
+
+
+async def analysis_history(limit: int = 30) -> dict:
+    async with aiosqlite.connect(DB_NAME) as db:
+        db.row_factory = aiosqlite.Row
+        q = await db.execute("SELECT * FROM analysis_trades ORDER BY t DESC LIMIT ?", (limit,))
+        items = [dict(r) for r in await q.fetchall()]
+        q = await db.execute("SELECT COALESCE(result, 'OPEN'), COUNT(*) FROM analysis_trades GROUP BY 1")
+        count = dict(await q.fetchall())
+    return {"items": items, "count": count, "total": sum(count.values())}
 _analysis_lock = asyncio.Lock()
 
 
@@ -5490,11 +5528,12 @@ async def analysis_state() -> dict:
     """
     async with _analysis_lock:
         candles, _, ts = await load_analysis(5)
-        verdict = tahlil.trend_verdict(candles)
+        verdict = tahlil.trend_verdict(candles, max_sl=ANALYSIS_SL_PIPS * PIP_SIZE)
         new = verdict["trade"]
         cur = json.loads(await get_setting("analysis_trade") or "null")
         live = bool(ts) and market_open(utc_now()) and utc_now() - _parse_ts(ts) <= timedelta(minutes=5)
         if cur and not cur.get("closed") and ts:
+            await analysis_record(cur)
             sg = 1 if cur["side"] == "BUY" else -1
             entry, sl, tp = cur["entry"], cur["sl"], cur["tp"]
             since = datetime.fromtimestamp(cur["t"] + 300, timezone.utc).strftime(TS_FMT)
@@ -5523,6 +5562,9 @@ async def analysis_state() -> dict:
             name = f"{cur['side']} {entry:.2f}"
             if end:
                 cur["closed"] = end
+                # teskari tasdiq yoki vaqt tugashida natija oxirgi narxdan hisoblanadi
+                out = {"SL": sl, "TP": tp, "BE": entry}.get(end) or (bar["c"] if bar else candles[-1]["c"])
+                await analysis_record(cur, end, round(sg * (out - entry) / PIP_SIZE, 1))
                 say = {"SL": f"❌ {name}: SL {sl:.2f} tegdi.",
                        "TP": f"✅ {name}: TP {tp:.2f} tegdi.",
                        "BE": f"➖ {name}: narx kirishga qaytdi, bezubitka.",
@@ -5552,6 +5594,7 @@ async def analysis_state() -> dict:
                         f"🔔 Admin, terminalga kiring. Trend chizig‘i yorildi: {cur['side']} tasdig‘i (M5), "
                         f"kirish {cur['entry']:.2f}, SL {cur['sl']:.2f}, TP {cur['tp']:.2f}.", kb)
                 await set_setting("analysis_trade", json.dumps(cur))
+                await analysis_record(cur)
         if cur and not cur.get("closed"):
             at = next((i for i, x in enumerate(candles) if _epoch(x["t"]) == cur["t"]), 0)
             trade = {**cur, "state": "open", "zone": None, "at": at, "brk": at}
