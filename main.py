@@ -39,6 +39,7 @@ import mt5_cloud
 import mt5_scalp
 import mt5_stats
 import channels
+import kanal
 import tahlil
 import news_demo
 import shadow
@@ -345,6 +346,10 @@ async def init_db():
         await db.execute(
             "CREATE TABLE IF NOT EXISTS analysis_trades (t INTEGER PRIMARY KEY, side TEXT NOT NULL, entry REAL NOT NULL, "
             "sl REAL NOT NULL, tp REAL NOT NULL, result TEXT, pips REAL)"
+        )
+        await db.execute(
+            "CREATE TABLE IF NOT EXISTS kanal_trades (t INTEGER PRIMARY KEY, side TEXT NOT NULL, entry REAL NOT NULL, "
+            "sl REAL NOT NULL, tp REAL NOT NULL, filled INTEGER, result TEXT, pips REAL)"
         )
         await db.execute("CREATE TABLE IF NOT EXISTS robot_downloads (user_id INTEGER, platform TEXT, at TEXT)")
         await db.execute(
@@ -4463,11 +4468,11 @@ function analysisBox(a){
   } else {
     h += '<div><b>Hozir kirish yo‘q</b></div><div>' + esc(a.why) + '</div>';
   }
-  return h + '<div class="mute small">' + esc(a.time) + ' holatiga. Signal emas. Bu usul 2026-yil sentyabr–noyabr sinovida foyda bermagan.</div>' + signalLog(a.history) + '</div>';
+  return h + '<div class="mute small">' + esc(a.time) + ' holatiga. Signal emas. Bu usul 2026-yil sentyabr–noyabr sinovida foyda bermagan.</div>' + signalLog(a.history) + '</div><div class="sigbox"><div class="mute small">🧪 Kanal + FVG sinovi (M15), signal emas. Faqat sizga ko‘rinadi.</div>' + signalLog(a.kanal) + '</div>';
 }
 function signalLog(x){
   if (!x) { return ""; }
-  var n = x.count, other = (n.REV || 0) + (n.EXP || 0), name = {TP: "✅ TP oldi", SL: "❌ SL oldi", TSL: "🔒 Surilgan SL", BE: "➖ Bezubitka", REV: "⚠️ Teskari tasdiq", EXP: "⌛ Vaqt tugadi"};
+  var n = x.count, other = (n.REV || 0) + (n.EXP || 0) + (n.BEKOR || 0), name = {TP: "✅ TP oldi", SL: "❌ SL oldi", TSL: "🔒 Surilgan SL", BE: "➖ Bezubitka", BEKOR: "🚫 Ochilmadi", REV: "⚠️ Teskari tasdiq", EXP: "⌛ Vaqt tugadi"};
   var h = '<div class="mute small" style="margin-top:14px">Signallar tarixi: jami ' + x.total + '</div>';
   if (!x.total) { return h + '<div class="small">Hali signal yozilmagan.</div>'; }
   h += '<div class="small"><b class="up">TP ' + (n.TP || 0) + '</b> · <b class="dn">SL ' + (n.SL || 0) + '</b> · surilgan SL ' + (n.TSL || 0) + ' · bezubitka ' + (n.BE || 0) + ' · boshqa ' + other + (n.OPEN ? ' · ochiq ' + n.OPEN : '') + '</div>';
@@ -4476,7 +4481,7 @@ function signalLog(x){
   return h + x.items.map(function(r){
     var d = new Date(r.t * 1000), day = ("0" + d.getDate()).slice(-2) + "." + ("0" + (d.getMonth() + 1)).slice(-2), p = r.pips;
     return '<div class="small" style="display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid var(--line)"><span>' + day + ' ' + hhmm(r.t) + ' · ' + r.side + ' ' + r.entry.toFixed(2) + '<br><span class="mute">SL ' + r.sl_pips + ' pips · TP ' + r.tp_pips + ' pips</span></span><b style="font-size:13px;white-space:nowrap" class="' + (p > 0 ? "up" : p < 0 ? "dn" : "") + '">'
-      + (r.result ? name[r.result] + (p === null ? "" : " " + (p > 0 ? "+" : "") + Math.round(p) + " pips") : "⏳ Ochiq") + '</b></div>'; }).join("");
+      + (r.result ? name[r.result] + (p === null ? "" : " " + (p > 0 ? "+" : "") + Math.round(p) + " pips") : r.filled === null ? "⏳ Order kutyapti" : "⏳ Ochiq") + '</b></div>'; }).join("");
 }
 
 function ticker(d){
@@ -5163,6 +5168,7 @@ async def api_robot(request):
             "time": fmt_local_dt(ts) if ts else "",
             "lines": drawn,
             "history": await analysis_history(),
+            "kanal": await analysis_history(table="kanal_trades"),
         }
     data["rules"] = {"sl": "zona ortida", "tp": "SL ning 2 barobari"}
     return _api_json({"ok": True, **data})
@@ -5506,14 +5512,14 @@ async def analysis_record(cur: dict, result: str | None = None, pips: float | No
         await db.commit()
 
 
-async def analysis_history(limit: int = 30) -> dict:
+async def analysis_history(limit: int = 30, table: str = "analysis_trades") -> dict:
     async with aiosqlite.connect(DB_NAME) as db:
         db.row_factory = aiosqlite.Row
-        q = await db.execute("SELECT * FROM analysis_trades ORDER BY t DESC LIMIT ?", (limit,))
+        q = await db.execute(f"SELECT * FROM {table} ORDER BY t DESC LIMIT ?", (limit,))
         items = [dict(r) for r in await q.fetchall()]
-        q = await db.execute("SELECT COALESCE(result, 'OPEN'), COUNT(*) FROM analysis_trades GROUP BY 1")
+        q = await db.execute(f"SELECT COALESCE(result, 'OPEN'), COUNT(*) FROM {table} GROUP BY 1")
         count = dict(await q.fetchall())
-        q = await db.execute("SELECT COALESCE(SUM(MAX(pips, 0)), 0), COALESCE(SUM(MIN(pips, 0)), 0) FROM analysis_trades")
+        q = await db.execute(f"SELECT COALESCE(SUM(MAX(pips, 0)), 0), COALESCE(SUM(MIN(pips, 0)), 0) FROM {table}")
         plus, minus = await q.fetchone()
     for r in items:
         r["sl_pips"] = round(abs(r["entry"] - r["sl"]) / PIP_SIZE)
@@ -5624,6 +5630,71 @@ async def analysis_state() -> dict:
         return verdict
 
 
+async def kanal_tick():
+    """Kanal + FVG sinovi: ochiq orderni kuzatadi, bo‘sh bo‘lsa yangisini qidiradi. Faqat admin."""
+    async with aiosqlite.connect(DB_NAME) as db:
+        db.row_factory = aiosqlite.Row
+        q = await db.execute("SELECT ts, o, h, l, c FROM bars ORDER BY ts")
+        # bars.ts — yopilish vaqti, bu yerda ochilish vaqti kerak
+        rows = [(datetime.fromisoformat(r["ts"]) - timedelta(minutes=1), r["o"], r["h"], r["l"], r["c"])
+                for r in await q.fetchall()]
+        q = await db.execute("SELECT * FROM kanal_trades ORDER BY t DESC LIMIT 1")
+        last = await q.fetchone()
+    if not rows:
+        return
+    utc = lambda x: datetime.fromtimestamp(x, timezone.utc).replace(tzinfo=None)
+    free = None
+    if last:
+        cur = dict(last)
+        born = utc(cur["t"]) + kanal.TF
+        name = f"{cur['side']} {cur['entry']:.2f}"
+        if cur["result"] is None:
+            was = cur["filled"]
+            cur["filled"] = utc(was) if was else None
+            result, px, filled = kanal.follow(cur, [r[:4] for r in rows if r[0] >= born], born)
+            sg = 1 if cur["side"] == "BUY" else -1
+            pips = None if px is None else round(sg * (px - cur["entry"]) / PIP_SIZE, 1)
+            done = _epoch(rows[-1][0]) if result else None
+            async with aiosqlite.connect(DB_NAME) as db:
+                await db.execute("UPDATE kanal_trades SET filled = ?, result = ?, pips = ? WHERE t = ?",
+                                 (_epoch(filled) if filled else None, result, pips, cur["t"]))
+                if done:
+                    await db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('kanal_free', ?)", (str(done),))
+                await db.commit()
+            if filled and not was:
+                await analysis_tell(f"🧪 Sinov (kanal + FVG): {name} order ochildi.")
+            if result:
+                await analysis_tell("🧪 Sinov (kanal + FVG): " + {
+                    "TP": f"✅ {name}: TP oldi, {pips or 0:+.0f} pips.",
+                    "SL": f"❌ {name}: SL oldi, {pips or 0:+.0f} pips.",
+                    "BEKOR": f"⌛ {name}: order ochilmadi, bekor bo‘ldi."}[result])
+            if not result:
+                return
+        free = utc(int(await get_setting("kanal_free") or 0))
+    candles = tahlil.resample([(r[0].strftime(TS_FMT), *r[1:]) for r in rows], 15)
+    end = rows[-1][0] + timedelta(minutes=1)
+    candles = [x for x in candles if x["t"] + kanal.TF <= end]
+    if not candles:
+        return
+    born = candles[-1]["t"] + kanal.TF
+    now = utc_now().replace(tzinfo=None)
+    if now - born > timedelta(minutes=5) or (free and born < free) or not market_open(utc_now()):
+        return
+    new = await asyncio.to_thread(kanal.scan, candles)
+    if not new:
+        return
+    async with aiosqlite.connect(DB_NAME) as db:
+        q = await db.execute("INSERT OR IGNORE INTO kanal_trades (t, side, entry, sl, tp) VALUES (?, ?, ?, ?, ?)",
+                             (_epoch(candles[-1]["t"]), new["side"], new["entry"], new["sl"], new["tp"]))
+        added = q.rowcount
+        await db.commit()
+    if added:
+        await analysis_tell(
+            f"🧪 Sinov (kanal + FVG, M15), signal emas.\n{new['side']} LIMIT {new['entry']:.2f}\n"
+            f"SL {new['sl']:.2f} ({abs(new['entry'] - new['sl']) / PIP_SIZE:.0f} pips)\n"
+            f"TP {new['tp']:.2f} ({abs(new['tp'] - new['entry']) / PIP_SIZE:.0f} pips)\n12 soat ichida ochilmasa bekor bo‘ladi.")
+
+
 async def analysis_loop():
     while True:
         await asyncio.sleep(60)
@@ -5631,6 +5702,10 @@ async def analysis_loop():
             await analysis_state()
         except Exception:
             log.exception("Tahlil kuzatuvi xatosi")
+        try:
+            await kanal_tick()
+        except Exception:
+            log.exception("Kanal sinovi xatosi")
 
 
 async def send_analysis(target: Message):
