@@ -4211,24 +4211,24 @@ function cloudCard(c, m){
 function scalpCard(c, kind){
   var name = kind === "razgon" ? "NITRO" : "VOLT";
   if (!c.available) { return ""; }
-  var h = '<div class="card"><b>⚡ ' + name + (kind === "razgon" ? ' · Razgon robot' : ' · Skalp robot') + '</b>';
+  var h = '<div class="card"><b>⚡ ' + name + (kind === "razgon" ? ' · SMC sinov robot' : ' · Skalp robot') + '</b>';
   var off = '<button class="btn ghost" data-soff="' + kind + '">';
   if (c.status === "on") { return h + '<p>✅ Ulangan: hisob ' + esc(c.login) + (kind === "razgon" ? '' : ', lot ' + esc(c.lot)) + '</p><p>Bugun: ' + esc(c.trades) + ' ta savdo, natija ' + esc(c.profit) + '</p>' + off + name + ' ni uzish</button></div>'; }
   if (c.status === "connecting" || c.status === "removing") { return h + '<p class="mute">⏳ ' + (c.status === "connecting" ? "Ulanmoqda, 1-3 daqiqa kuting…" : "Uzilmoqda…") + '</p>' + off + 'Bekor qilish</button></div>'; }
   var inp = ' style="width:100%;margin-top:8px;padding:14px;border-radius:14px;border:1px solid var(--line);background:#0c0d10;color:var(--text);font:inherit;font-size:16px"';
   if (c.status === "error") { h += '<p class="dn">' + esc(c.error) + '</p>'; }
-  return h + '<p class="mute small">Alohida MT5 hisob kerak. ' + (c.admin ? 'Siz admin sifatida istalgan hisobni ulay olasiz.' : 'Faqat demo hisobda ishlaydi.') + '</p>'
+  return h + '<p class="mute small">Alohida MT5 hisob kerak. ' + (c.admin && kind !== "razgon" ? 'Siz admin sifatida istalgan hisobni ulay olasiz.' : 'Faqat demo hisobda ishlaydi.') + '</p>'
     + '<input data-s="login" inputmode="numeric" maxlength="12" placeholder="Hisob raqami" value="' + esc(st.scalp.login) + '"' + inp + '>'
     + '<input data-s="server" autocapitalize="off" placeholder="Server nomi" value="' + esc(st.scalp.server) + '"' + inp + '>'
     + '<input data-s="password" type="password" autocomplete="off" placeholder="Savdo paroli" value="' + esc(st.scalp.password) + '"' + inp + '>'
-    + (kind === "razgon" ? '<div class="mute small" style="margin-top:8px">Lotni robot o‘zi hisoblaydi: har savdoda mablag‘ning 25% i xavfda.</div>' : '<input data-s="lot" inputmode="decimal" placeholder="Lot" value="' + esc(st.scalp.lot) + '"' + inp + '>')
+    + (kind === "razgon" ? '<div class="mute small" style="margin-top:8px">Lot doim 0.01: bu usul hali sinovda.</div>' : '<input data-s="lot" inputmode="decimal" placeholder="Lot" value="' + esc(st.scalp.lot) + '"' + inp + '>')
     + '<button class="btn" data-son="' + kind + '">⚡ ' + name + ' ni ulash</button>'
     + '<div class="dn small" style="margin-top:8px">' + RISK[kind] + '</div></div>';
 }
 
 var RISK = {
   scalp: "Sinovda (2024–2026 narxlari, M1) bu sxema zarar qilgan. Foyda kafolatlanmaydi.",
-  razgon: "Juda xavfli. Trend usulining 2024–2026 narxlaridagi sinovida (25% xavf) 100$ haftalarning 4% ida 500$ ga yetgan, 48% ida yarmidan ko‘pi yo‘qolgan. Uzoq muddatda hisob deyarli bo‘shagan."
+  razgon: "Sinov roboti. Bu usul 2024–2026 narxlaridagi sinovda zarar qilgan. Foyda kafolatlanmaydi."
 };
 
 function mt5Card(m){
@@ -4256,12 +4256,12 @@ function mt5Card(m){
 var HOW = {
   1: ["Bot oltinning 15 daqiqalik grafigida narx oldingi cho‘qqi yoki tubni yorib o‘tishini kuzatadi.", "Harakat boshlangan joy zona deb belgilanadi va narx shu zonaga qaytishi kutiladi.", "Zonada 1 daqiqalik grafik kerakli tomonga burilsa signal chiqadi va ulangan hisobingizda savdo SL va TP bilan ochiladi.", "SL zona ortida turadi, TP1 esa SL masofasining 2 barobari.", "Savdo TP1, SL yoki 3 kun tugashi bilan yopiladi. Keyin robot keyingi signalni kutadi.", "Telefondan ulangan robot: mablag‘ bir kunda 5% kamaysa, ertagacha yangi savdo ochmaydi."],
   2: ["VOLT alohida hisobingizda M1 grafikni kuzatadi.", "Narx ikki marta bir cho‘qqiga (yoki tubga) chiqib, keyin yorib o‘tishini kutadi: bu likvidlik yig‘ilishi.", "Qolgan bo‘shliqqa (FVG) narx qaytganda savdo ochadi. SL cho‘qqi ortida, TP undan 2 baravar uzoq.", "Kuniga 30 tagacha savdo. Ketma-ket 3 zarardan keyin 30 daqiqa dam oladi. Mablag‘ 5% kamaysa, ertagacha to‘xtaydi.", "Dushanba–juma 12:00–01:00 (Toshkent), muhim yangilik paytida kirmaydi."],
-  3: ["NITRO alohida hisobingizda M5 grafikni kuzatadi.", "Cho‘qqi va tublardan trend chizig‘i tortadi. M5 sham chiziqni yorib yopilsa, savdo ochadi. SL oxirgi 10 sham ortida, TP undan 2 baravar uzoq.", "Lotni o‘zi hisoblaydi: har savdoda mablag‘ning 25% ini xavfga qo‘yadi (eng kichik lot 0.01).", "Kuniga 10 tagacha savdo. Ketma-ket 3 zarardan keyin 30 daqiqa dam oladi. Mablag‘ 50% kamaysa, ertagacha to‘xtaydi.", "Bir necha zarar hisobni deyarli bo‘shatishi mumkin."]
+  3: ["NITRO alohida demo hisobingizda M5 grafikni kuzatadi.", "Narx oxirgi tub (yoki cho‘qqi) ortiga chiqib likvidlikni yechishini, keyin keskin qaytishini kutadi.", "Qaytishda qolgan zonaning (order blok va FVG) 70% iga narx kelganda savdo ochadi. SL zona ortida, TP 60 pips.", "Lot 0.01. Kuniga 10 tagacha savdo. Ketma-ket 3 zarardan keyin 30 daqiqa dam oladi. Mablag‘ 10% kamaysa, ertagacha to‘xtaydi.", "Sinov roboti: faqat demo hisobda ishlaydi."]
 };
 var BOTS = {
   1: {name:"AURUM", sub:"XAUUSD · Barqaror robot", line:"Barqaror: bitta aniq savdo", tag:"BARQAROR", c:"#f5c542", c2:"#4a3a06", body:["#6b5410","#ffe58a","#d4a728","#4d3b08"]},
   2: {name:"VOLT", sub:"XAUUSD · Skalp robot", line:"Skalp: ko‘p savdo, xavfli", tag:"SKALP", c:"#4da3ff", c2:"#0a2f66", body:["#173a6e","#9fcbff","#3d7ed0","#0e2547"]},
-  3: {name:"NITRO", sub:"XAUUSD · Razgon robot", line:"Razgon: juda yuqori xavf", tag:"RAZGON", c:"#ff5d7a", c2:"#5c0a1e", body:["#6e1730","#ffa3b5","#cf3d5e","#470e1f"]}
+  3: {name:"NITRO", sub:"XAUUSD · SMC sinov robot", line:"SMC: sinov, faqat demo", tag:"SINOV", c:"#ff5d7a", c2:"#5c0a1e", body:["#6e1730","#ffa3b5","#cf3d5e","#470e1f"]}
 };
 
 function art(n, face){
@@ -5465,17 +5465,17 @@ async def channel_loop():
             log.exception("Kanal sikli xatosi")
 
 
-async def load_analysis(tf: int = 5) -> tuple:
-    """Oxirgi 96 ta sham, ularning tahlili va oxirgi narx vaqti (jonli sham bilan)."""
+async def load_analysis(tf: int = 5, n: int = 96) -> tuple:
+    """Oxirgi n ta (odatda 96) sham, ularning tahlili va oxirgi narx vaqti (jonli sham bilan)."""
     async with aiosqlite.connect(DB_NAME) as db:
-        cur = await db.execute("SELECT ts, o, h, l, c FROM bars ORDER BY ts DESC LIMIT ?", (96 * tf,))
+        cur = await db.execute("SELECT ts, o, h, l, c FROM bars ORDER BY ts DESC LIMIT ?", (n * tf,))
         rows = [tuple(r) for r in reversed(await cur.fetchall())]
     live = live_bar()
     if live and (not rows or live["ts"] > rows[-1][0]):
         rows.append(tuple(live[k] for k in ("ts", "o", "h", "l", "c")))
     # bars.ts — yopilish vaqti; shamlar grafikdagidek ochilish vaqti bo‘yicha guruhlanadi
     opened = [((_parse_ts(r[0]) - timedelta(minutes=1)).strftime(TS_FMT), *r[1:]) for r in rows]
-    candles = tahlil.resample(opened, tf)[-96:]
+    candles = tahlil.resample(opened, tf)[-n:]
     return candles, tahlil.analyze(candles), rows[-1][0] if rows else None
 
 
@@ -5774,7 +5774,7 @@ async def scalp_loop():
             hours = now.weekday() < 5 and TRADE_START_UTC <= now.hour < TRADE_END_UTC
             entries = hours and not await news_blackout()
             for kind, bot in mt5_scalp.BOTS.items():
-                candles, _, ts = await load_analysis(bot["tf"])
+                candles, _, ts = await load_analysis(bot["tf"], bot.get("bars", 96))
                 fresh = ts and now - _parse_ts(ts) < timedelta(minutes=3)
                 signal = bot["setup"](candles) if entries and fresh else None
                 await mt5_scalp.tick(DB_NAME, kind, now.strftime("%Y-%m-%d"), signal, scalp_allowed, ADMIN_IDS, cloud_notify)
@@ -5797,7 +5797,7 @@ async def api_scalp_connect(request):
     password = str(body.get("password", ""))
     server = str(body.get("server", "")).strip()
     try:
-        lot = 0.01 if bot["risk"] else round(float(str(body.get("lot", "0.01")).replace(",", ".")), 2)
+        lot = 0.01 if bot.get("demo_only") else round(float(str(body.get("lot", "0.01")).replace(",", ".")), 2)
     except ValueError:
         lot = 0
     broker = next((b for b in MT5_BROKERS if b in server.lower()), None)
