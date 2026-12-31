@@ -1,8 +1,8 @@
 """VOLT (skalping, M1) va NITRO (razgon, M5): alohida MT5 hisoblarda.
 
-VOLT grafik sxemasi bilan kiradi (teng cho'qqi/tub, yorib o'tish, FVG ga qaytish), NITRO trend
-chizig'ining yorilishi bilan. Ikkalasida TP 1:2.
-Admin bo'lmaganlar uchun faqat demo hisobda ishlaydi.
+VOLT grafik sxemasi bilan kiradi (teng cho'qqi/tub, yorib o'tish, FVG ga qaytish), TP 1:2.
+NITRO videodagi SMC usulini sinaydi: likvidlik yechilishi, order blok + FVG, zonaning 70% idan kirish.
+VOLT admin bo'lmaganlar uchun faqat demo hisobda; NITRO hamma uchun faqat demo va 0.01 lot.
 """
 import asyncio
 import logging
@@ -19,8 +19,8 @@ BOTS = {
     # risk: har savdoda mablag'ning qancha qismi (None bo'lsa foydalanuvchi loti)
     "scalp": {"name": "VOLT", "table": "mt5_scalp", "magic": 20261225, "tf": 1, "risk": None,
               "day_loss": 0.05, "max_trades": 30, "max_lot": 0.10},
-    "razgon": {"name": "NITRO", "table": "mt5_razgon", "magic": 20261226, "tf": 5, "risk": 0.25,
-               "day_loss": 0.50, "max_trades": 10, "max_lot": 1.0},
+    "razgon": {"name": "NITRO", "table": "mt5_razgon", "magic": 20261226, "tf": 5, "risk": None,
+               "day_loss": 0.10, "max_trades": 10, "max_lot": 0.01, "demo_only": True, "bars": 400},
 }
 MIN_SL = 0.50  # $: bundan yaqin SL spred ichida qoladi
 MAX_SPREAD = 0.30
@@ -46,25 +46,71 @@ def setup(candles: list[dict]) -> dict | None:
     return None
 
 
-def trend_setup(candles: list[dict]) -> dict | None:
-    """NITRO: trend chizig‘ini hozirgina yopilgan M5 sham yorgan bo‘lsa."""
-    t = tahlil.trend_verdict(candles)["trade"]
-    if not t or t["brk"] != len(candles) - 2:
+SWING = 3        # cho‘qqi/tub: har tomonda shuncha sham
+DEPTH = 0.7      # zonaning 70% idan kirish
+ZONE_TP = 6.0    # $ (60 pips)
+ZONE_TTL = 144   # zona shuncha M5 shamdan keyin eskiradi
+
+
+def _zones(b: list) -> list[tuple]:
+    """BUY zonalari: (paydo bo‘lgan sham, kirish, SL). b: (o, h, l, c, soat), hammasi yopilgan."""
+    highs, lows, sweep, out = [], [], None, []
+    for n in range(SWING * 2, len(b)):
+        j = n - SWING
+        w = b[j - SWING:n + 1]
+        if b[j][1] == max(x[1] for x in w):
+            highs.append(j)
+        if b[j][2] == min(x[2] for x in w):
+            lows.append(j)
+        if not highs or not lows:
+            continue
+        if b[n][2] < b[lows[-1]][2]:  # likvidlik yechildi: oxirgi tub ostiga tushdi
+            sweep = (n, b[highs[-1]][1])
+        if not sweep:
+            continue
+        i, level = sweep
+        if n - i > 12:
+            sweep = None
+            continue
+        if not b[n][3] > level:
+            continue
+        k = min(range(i, n + 1), key=lambda x: b[x][2])
+        sweep = None
+        if not any(b[x + 1][2] > b[x - 1][1] for x in range(k + 1, n)):  # FVG yo‘q
+            continue
+        hi, lo = b[k][1], b[k][2]
+        entry, sl = hi - DEPTH * (hi - lo), lo - 0.5
+        if b[n][3] > entry and 1.0 <= entry - sl <= 6.0 and 7 <= b[n][4] < 20:
+            out.append((n, entry, sl))
+    return out
+
+
+def smc_setup(candles: list[dict]) -> dict | None:
+    """NITRO: narx zonaga birinchi marta hozir ochiq turgan M5 shamda yetib kelgan bo‘lsa."""
+    if len(candles) < 30:
         return None
-    risk = abs(t["entry"] - t["sl"])
-    if risk < MIN_SL or abs(candles[-1]["c"] - t["entry"]) > 0.25 * risk:
-        return None
-    return {"side": t["side"], "sl": risk, "tp": abs(t["tp"] - t["entry"]),
-            "key": f"{t['side']}:{candles[t['brk']]['t']:%m%d%H%M}"}
+    price, last = candles[-1]["c"], len(candles) - 1
+    for side, sg in (("BUY", 1), ("SELL", -1)):
+        # sell = narxlari teskari (manfiy) qilingan buy
+        b = [(x["o"], x["h"], x["l"], x["c"], x["t"].hour) if sg > 0 else
+             (-x["o"], -x["l"], -x["h"], -x["c"], x["t"].hour) for x in candles]
+        p = sg * price
+        for n, entry, sl in reversed(_zones(b[:-1])):
+            if last - n > ZONE_TTL or b[-1][2] > entry or any(x[2] <= entry for x in b[n + 1:last]):
+                continue
+            if sl + MIN_SL <= p <= entry + 0.25 * (entry - sl):
+                return {"side": side, "sl": p - sl, "tp": ZONE_TP,
+                        "key": f"{side}:{sg * entry:.2f}:{candles[n]['t']:%m%d%H%M}"}
+    return None
 
 
 BOTS["scalp"]["setup"] = setup
-BOTS["razgon"]["setup"] = trend_setup
+BOTS["razgon"]["setup"] = smc_setup
 
 
 def lot_for(bot: dict, equity: float, sl: float, lot: float) -> float:
     if bot["risk"] is None:
-        return lot
+        return min(lot, bot["max_lot"])
     # XAUUSD: 1 lot = $100 har $1 harakatga
     return max(0.01, min(bot["max_lot"], int(equity * bot["risk"] / (sl * 100) * 100) / 100))
 
@@ -85,6 +131,8 @@ async def init(db_path: str):
                 f"UPDATE {table} SET status = 'error', error = 'Ulanish uzilib qoldi, qayta urinib ko‘ring' "
                 "WHERE status = 'connecting'"
             )
+        # demo tekshiruvi kun boshida o‘tadi: qayta ishga tushganda darhol takrorlansin
+        await db.execute("UPDATE mt5_razgon SET day = NULL")
         await db.commit()
 
 
@@ -113,7 +161,7 @@ async def step(session, db_path: str, kind: str, row: dict, day: str, signal: di
         info = await get("/account-information")
         if not info:
             return
-        if not is_admin and info.get("type") != DEMO:
+        if (bot.get("demo_only") or not is_admin) and info.get("type") != DEMO:
             await cloud.disconnect(db_path, uid, table)
             await notify(uid, f"❌ {name} faqat demo hisobda ishlaydi. Hisob uzildi.")
             return
