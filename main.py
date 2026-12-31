@@ -4458,7 +4458,7 @@ function analysisBox(a){
   var t = a.trade, h = '<div class="sigbox"><div class="mute small">Xulosa (M5 bo‘yicha)</div>';
   if (t) {
         h += '<div class="' + (t.side === "BUY" ? "up" : "dn") + '"><b>' + t.side + ' TASDIQ</b></div>'
-      + '<div class="small">M5 sham trend chizig‘ini yorib yopildi.' + (t.moved ? ' <b>SL narx ortidan surildi: ' + t.sl.toFixed(2) + ' ga qo‘ying.</b>' : ' Narx 30 pips foydaga yursa, SL ortidan suriladi.') + '</div>'
+      + '<div class="small">M5 sham trend chizig‘ini yorib yopildi.' + (t.moved ? ' <b style="font-size:inherit">SL narx ortidan surildi: ' + t.sl.toFixed(2) + ' ga qo‘ying.</b>' : ' Narx 30 pips foydaga yursa, SL ortidan suriladi.') + '</div>'
       + '<div class="grid3"><div><span class="mute">KIRISH</span><b>' + t.entry.toFixed(2) + '</b></div><div><span class="mute">SL</span><b class="dn">' + t.sl.toFixed(2) + '</b></div><div><span class="mute">TP (chiqish)</span><b class="up">' + t.tp.toFixed(2) + '</b></div></div>';
   } else {
     h += '<div><b>Hozir kirish yo‘q</b></div><div>' + esc(a.why) + '</div>';
@@ -4471,9 +4471,11 @@ function signalLog(x){
   var h = '<div class="mute small" style="margin-top:14px">Signallar tarixi: jami ' + x.total + '</div>';
   if (!x.total) { return h + '<div class="small">Hali signal yozilmagan.</div>'; }
   h += '<div class="small"><b class="up">TP ' + (n.TP || 0) + '</b> · <b class="dn">SL ' + (n.SL || 0) + '</b> · surilgan SL ' + (n.TSL || 0) + ' · bezubitka ' + (n.BE || 0) + ' · boshqa ' + other + (n.OPEN ? ' · ochiq ' + n.OPEN : '') + '</div>';
+  var net = Math.round(x.plus + x.minus);
+  h += '<div class="grid3" style="margin:8px 0"><div><span class="mute">JAMI FOYDA</span><b class="up">+' + Math.round(x.plus) + ' pips</b></div><div><span class="mute">JAMI ZARAR</span><b class="dn">' + Math.round(x.minus) + ' pips</b></div><div><span class="mute">FARQI</span><b class="' + (net > 0 ? "up" : net < 0 ? "dn" : "") + '">' + (net > 0 ? "+" : "") + net + ' pips</b></div></div>';
   return h + x.items.map(function(r){
     var d = new Date(r.t * 1000), day = ("0" + d.getDate()).slice(-2) + "." + ("0" + (d.getMonth() + 1)).slice(-2), p = r.pips;
-    return '<div class="small" style="display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid var(--line)"><span>' + day + ' ' + hhmm(r.t) + ' · ' + r.side + ' ' + r.entry.toFixed(2) + '</span><b style="font-size:13px;white-space:nowrap" class="' + (p > 0 ? "up" : p < 0 ? "dn" : "") + '">'
+    return '<div class="small" style="display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid var(--line)"><span>' + day + ' ' + hhmm(r.t) + ' · ' + r.side + ' ' + r.entry.toFixed(2) + '<br><span class="mute">SL ' + r.sl_pips + ' pips · TP ' + r.tp_pips + ' pips</span></span><b style="font-size:13px;white-space:nowrap" class="' + (p > 0 ? "up" : p < 0 ? "dn" : "") + '">'
       + (r.result ? name[r.result] + (p === null ? "" : " " + (p > 0 ? "+" : "") + Math.round(p) + " pips") : "⏳ Ochiq") + '</b></div>'; }).join("");
 }
 
@@ -5511,7 +5513,12 @@ async def analysis_history(limit: int = 30) -> dict:
         items = [dict(r) for r in await q.fetchall()]
         q = await db.execute("SELECT COALESCE(result, 'OPEN'), COUNT(*) FROM analysis_trades GROUP BY 1")
         count = dict(await q.fetchall())
-    return {"items": items, "count": count, "total": sum(count.values())}
+        q = await db.execute("SELECT COALESCE(SUM(MAX(pips, 0)), 0), COALESCE(SUM(MIN(pips, 0)), 0) FROM analysis_trades")
+        plus, minus = await q.fetchone()
+    for r in items:
+        r["sl_pips"] = round(abs(r["entry"] - r["sl"]) / PIP_SIZE)
+        r["tp_pips"] = round(abs(r["tp"] - r["entry"]) / PIP_SIZE)
+    return {"items": items, "count": count, "total": sum(count.values()), "plus": plus, "minus": minus}
 _analysis_lock = asyncio.Lock()
 
 
