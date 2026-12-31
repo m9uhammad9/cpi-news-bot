@@ -197,10 +197,11 @@ def lines(c: list[dict]) -> list[dict]:
     return out
 
 
-def trend_verdict(c: list[dict] | None) -> dict:
+def trend_verdict(c: list[dict] | None, max_sl: float | None = None) -> dict:
     """Trend chizig‘i oldindan chiziladi; M5 sham uni yorib yopilsa, tasdiq.
 
     Kirish o‘sha yopilish narxida, SL oxirgi 10 sham uchidan narida, TP = 2R.
+    max_sl berilsa (narxda), SL kirishdan shundan uzoqqa qo‘yilmaydi.
     Narx TP tomonga 1R yurib bo‘lgan yoki 1 soatdan eskirgan tasdiq ko‘rsatilmaydi.
     """
     out = {"side": None, "trade": None, "why": "Narx ma’lumoti hali yetarli emas."}
@@ -221,6 +222,8 @@ def trend_verdict(c: list[dict] | None) -> dict:
         ext = min(x["l"] for x in c[i - 9:i + 1]) if sg > 0 else max(x["h"] for x in c[i - 9:i + 1])
         sl = ext - sg * 0.3
         risk = abs(entry - sl)
+        if max_sl and risk > max_sl:
+            risk, sl = max_sl, entry - sg * max_sl
         after = c[i + 1:]
         if any(sg * ((x["l"] if sg > 0 else x["h"]) - sl) <= 0 or sg * ((x["h"] if sg > 0 else x["l"]) - entry) >= risk
                for x in after):
