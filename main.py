@@ -1486,14 +1486,12 @@ async def fill_history(before: str) -> int:
     return cur.rowcount
 
 
-async def revise_bars(bars: list[dict]):
-    """Manba yopilgan shamni keyin aniqlashtirsa, saqlangan sham ham yangilanadi."""
+async def fill_holes(bars: list[dict]):
+    """Jonli oqim o‘tkazib yuborgan daqiqalarni qo‘shadi. Yozilgan sham o‘zgartirilmaydi."""
     async with aiosqlite.connect(DB_NAME) as db:
-        await db.executemany("UPDATE bars SET o = ?, h = ?, l = ?, c = ? WHERE ts = ?",
-                             [(b["o"], b["h"], b["l"], b["c"], b["ts"]) for b in bars])
+        await db.executemany("INSERT OR IGNORE INTO bars (ts, o, h, l, c) VALUES (?, ?, ?, ?, ?)",
+                             [(b["ts"], b["o"], b["h"], b["l"], b["c"]) for b in bars])
         await db.commit()
-    fresh = {b["ts"]: b for b in bars}
-    BARS[:] = [fresh.get(b["ts"], b) for b in BARS]
 
 
 async def poll_once() -> int:
@@ -1519,7 +1517,7 @@ async def poll_once() -> int:
     bars = parse_twelve(data, now)
     last_ts = BARS[-1]["ts"] if BARS else ""
     new = [b for b in bars if b["ts"] > last_ts]
-    await revise_bars([b for b in bars if b["ts"] <= last_ts])
+    await fill_holes([b for b in bars if b["ts"] <= last_ts])
     if last_ts and new and (_parse_ts(new[0]["ts"]) - _parse_ts(last_ts)).total_seconds() > 90:
         await fill_history(new[0]["ts"])
     for i, bar in enumerate(new):
@@ -1566,7 +1564,8 @@ async def price_poll_loop():
         await asyncio.sleep(max(63 - utc_now().second, 1))
 
 
-# Jonli narx (kalitsiz): grafik har soniyada yursin va signal tunda ham kuzatilsin
+# Jonli narx (kalitsiz) — shamlarning asosiy manbasi: ko‘ringan sham yopilgach ham o‘zgarmaydi.
+# Twelve Data faqat bu oqim uzilganda to‘ldiradi.
 LIVE_URL = "https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD"
 LIVE: dict = {}  # shakllanayotgan M1 sham: m (boshlanish), o, h, l, c, at
 
@@ -1600,12 +1599,13 @@ async def live_tick(price: float, now: datetime):
         LIVE.update(h=max(LIVE["h"], price), l=min(LIVE["l"], price), c=price)
         return
     done, start = live_bar(), LIVE.get("m")
-    LIVE.update(m=minute, o=price, h=price, l=price, c=price)
-    # ish soatlarida shamlar Twelve Data'dan keladi; tashqarisida shu yerdan yoziladi
-    # keyingi daqiqada Twelve Data so‘ralmasa (19:59 sham), shu yerdan yoziladi
-    if done and not twelve_hours(start + timedelta(minutes=1)) and (not BARS or done["ts"] > BARS[-1]["ts"]):
+    # o‘rtasidan boshlangan daqiqa (qayta ishga tushish, uzilish) to‘liq emas: yozilmaydi
+    whole = LIVE.get("whole")
+    fresh = start is not None and minute - start == timedelta(minutes=1)
+    LIVE.update(m=minute, o=price, h=price, l=price, c=price, whole=fresh or now.second < 5)
+    if done and whole and (not BARS or done["ts"] > BARS[-1]["ts"]):
         await store_bar(done)
-        await process_bar(done, engine=False)
+        await process_bar(done, engine=twelve_hours(start))
 
 
 async def live_loop():
@@ -1625,7 +1625,7 @@ async def live_loop():
                 if time.monotonic() - warned > 600:
                     warned = time.monotonic()
                     log.warning("Jonli narx olinmadi: %r", e)
-            await asyncio.sleep(2)
+            await asyncio.sleep(1)
 
 
 async def api_price(request):
