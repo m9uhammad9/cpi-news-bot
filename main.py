@@ -4071,10 +4071,9 @@ nav button.mid{position:relative;flex:1.3;color:#cfe0ff;font-weight:800;letter-s
 nav button.mid i{display:block;width:62px;height:62px;margin-top:-34px;border-radius:20px;border:2px solid #38bdf8;background:#0d1a4d url(/video/volt.jpg) 50% 8%/150%;box-shadow:0 0 18px rgba(56,189,248,.75)}
 .stage{position:relative;height:390px;margin:10px 12px;border:3px solid var(--bc);border-radius:28px;overflow:hidden;background:radial-gradient(90% 70% at 50% 35%,var(--bg2) 0,#060b22 75%);box-shadow:0 0 26px var(--bc),inset 0 0 34px rgba(0,0,0,.6)}
 .stage svg{position:absolute;inset:0;width:100%;height:100%}
-.stage .who{position:absolute;left:50%;bottom:0;height:88%;aspect-ratio:702/931;transform:translateX(-50%) translateY(var(--y,0px)) rotate(var(--r,0deg));transform-origin:50% 100%;filter:drop-shadow(0 0 18px rgba(0,0,0,.7));--o:0}
+.stage .who{position:absolute;left:50%;bottom:0;height:88%;aspect-ratio:702/931;transform:translateX(-50%) translateY(var(--y,0px)) rotate(var(--r,0deg));transform-origin:50% 100%;filter:drop-shadow(0 0 18px rgba(0,0,0,.7))}
 .stage .who img{position:absolute;inset:0;width:100%;height:100%}
-.stage .who .mouth{position:absolute;left:46%;width:8.8%;top:44.4%;height:.7%;border-radius:999px;background:#fff;box-shadow:0 0 6px 2px var(--bc),0 0 14px 3px var(--bc);opacity:calc(var(--o) * 1.4);transform:scale(calc(.45 + var(--o) * .55),calc(.6 + var(--o) * 1.2))}
-.stage .who .eye{position:absolute;top:29.4%;width:8%;height:4%;border-radius:50%;background:radial-gradient(closest-side,#fff,var(--bc) 45%,transparent);mix-blend-mode:screen;opacity:var(--o)}
+.stage .who canvas{position:absolute;left:42.735%;top:42.427%;width:14.53%;height:11.815%}
 .stage .tag1,.stage .tag2{position:absolute;top:12px;padding:6px 12px;border:2px solid var(--bc);border-radius:999px;background:rgba(5,9,28,.85);font-size:12px;font-weight:800;letter-spacing:.6px;color:#fff}
 .stage .tag1{left:12px}.stage .tag2{right:12px}.stage .tag2 b{color:var(--bc)}
 .stage .tk line{stroke:var(--mute);stroke-width:5;stroke-linecap:round;opacity:.28}
@@ -4613,7 +4612,7 @@ function stageSvg(){
 function hero(d, n){
   var on = isOn(d, n), r = st.live[n], b = BOTS[n], text = "Robot ulanmagan";
   if (on) { text = r && r.open && r.open.length ? "Savdo ochiq: " + r.open[0].side + " " + money(r.open[0].profit) : "Kirish sharti kutilmoqda…"; }
-  return '<div class="stage' + (on ? " live" : "") + '" style="--bc:' + b.c + ';--bg2:' + b.c2 + '">' + stageSvg() + '<div class="who"><img src="/video/' + b.name.toLowerCase() + '.webp?v=1" alt="" draggable="false"><i class="mouth"></i><i class="eye" style="left:37%"></i><i class="eye" style="left:56%"></i></div><span class="tag1">' + b.name + ' #' + n + '</span><span class="tag2">' + (on ? "ISHLAYAPTI" : "O‘CHIQ") + ' <b>●</b></span></div>'
+  return '<div class="stage' + (on ? " live" : "") + '" style="--bc:' + b.c + ';--bg2:' + b.c2 + '">' + stageSvg() + '<div class="who"><img src="/video/' + b.name.toLowerCase() + '.webp?v=1" alt="" draggable="false"><canvas width="306" height="330"></canvas></div><span class="tag1">' + b.name + ' #' + n + '</span><span class="tag2">' + (on ? "ISHLAYAPTI" : "O‘CHIQ") + ' <b>●</b></span></div>'
     + '<div class="status">' + (on ? '<u><i></i><i></i><i></i></u>' : '') + '<em>&gt;</em>' + esc(text) + '</div>';
 }
 function emptyStats(r){
@@ -4668,13 +4667,33 @@ function measure(src){
     if (player.getAttribute("src") === src) { loud = out.map(function(v){ return Math.min(1, v / top * 1.4); }); }
   }).catch(function(){});
 }
+// pastki lab va iyakni rasmning o‘zidan pastga suradi (rasm koordinatalari: 702x931)
+function lips(who, o){
+  var c = who.querySelector("canvas"), img = who.querySelector("img");
+  if (!c || !img.complete || !img.naturalWidth) { return; }
+  var g = c.getContext("2d"), X = 300, Y = 395, W = 102, H = 110, K = 3;
+  g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, c.width, c.height);
+  if (o < 0.02) { return; }
+  g.setTransform(K, 0, 0, K, -X * K, -Y * K);
+  function part(x, w, sy, sh, dy, dh){ g.drawImage(img, x, sy, w, sh, x, dy, w, dh); }
+  for (var x = 308; x < 393; x += 0.5) {
+    var t = (x + 0.25 - 350.5) / 43, d = o * 11 * Math.pow(Math.max(0, 1 - t * t), 0.7), lip = 413 - 3 * t * t;
+    part(x, 0.7, lip, 432 - lip, lip + d, 432 - lip);            // pastki lab
+    part(x, 0.7, 432, 68, 432 + d, 68 - d);                      // iyak
+    if (d > 0.3) {                                               // og‘iz ichi
+      var in_ = g.createLinearGradient(0, lip, 0, lip + d);
+      in_.addColorStop(0, "#0c0506"); in_.addColorStop(1, "#2a1511");
+      g.fillStyle = in_; g.fillRect(x, lip - 0.4, 0.7, d + 0.8);
+    }
+  }
+}
 function talk(){
   var who = document.querySelector(".stage .who"), t = player.currentTime, on = !player.paused && !player.ended && player.getAttribute("src") !== QUIET;
   // o‘lchab bo‘lmasa, taxminiy harakat
   var want = !on ? 0 : loud.length ? loud[Math.floor(t * 20)] || 0 : Math.abs(Math.sin(t * 11) * Math.sin(t * 3.7));
   shownO += (want - shownO) * 0.45;
   if (who) {
-    who.style.setProperty("--o", shownO.toFixed(3));
+    lips(who, shownO);
     who.style.setProperty("--y", (on ? Math.sin(t * 5) * 3 - shownO * 3 : 0).toFixed(1) + "px");
     who.style.setProperty("--r", (on ? Math.sin(t * 2.3) * 1.1 : 0).toFixed(2) + "deg");
   }
