@@ -50,16 +50,20 @@ PHRASES = {
     "open": "Assalomu alaykum. Eshitaman, qanday savolingiz bor?",
     "wake": "Shu yerdaman. Qanday savolingiz bor?",
     "bye": "Yaxshi. Yana savol tug‘ilsa, ey ai deng, shu yerda bo‘laman.",
+    "end": "Yaxshi, suhbatni tugataman. Xayr, salomat bo‘ling.",
 }
 MORE = " Yana savolingiz bormi?"
 _WAKE = re.compile(r"\b(?:(?:ey|hey|эй)[\s,-]*)?(?:ai|a\.i\.?|ay|аи|ай|эйай|eyay|aurum|аурум|volt|вольт|nitro|нитро)(?!\w)", re.I)
 
 
 def intent(heard: str, standby: bool) -> tuple[str, str]:
-    """('ignore' | 'wake' | 'bye' | 'ask', savol matni). Kutish holatida faqat chaqirilsa javob beriladi."""
+    """('ignore' | 'wake' | 'bye' | 'end' | 'ask', savol matni). Kutish holatida faqat chaqirilsa yoki tugatish aytilsa javob beriladi."""
     text = heard.strip()
     if not re.search(r"\w", text):
         return "ignore", ""
+    said = re.sub(r"[‘’'ʻʼ`]", "", _WAKE.sub(" ", text).lower()).strip(" ,.!?-")
+    if len(said.split()) <= 4 and re.match(r"(suhbat|qongiroq|суҳбат|сухбат|қўнғироқ)(ни)?(ni)? ?(tugat|yakunla|тугат|якунла)", said):
+        return "end", text
     woke = _WAKE.search(text)
     rest = _WAKE.sub(" ", text).strip(" ,.!?-")
     if standby and not woke:

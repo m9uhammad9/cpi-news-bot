@@ -4704,7 +4704,7 @@ function play(src){ if (st.mute) { return; } player.src = src; measure(src); var
 function hush(){ player.pause(); }
 // ---- qo‘ng‘iroq: mikrofon ochiq turadi, gap tugaganda yuboriladi, robot gapirayotganda eshitilmaydi
 var call = null;
-var CALLTXT = {wait:"⏳ Ulanyapman…", listen:"🎙 Gapiring, eshityapman", think:"💭 O‘ylayapman…", speak:"🔊 Gapiryapman", sleep:"💤 «Ey AI» deng, shu yerdaman"};
+var CALLTXT = {wait:"⏳ Ulanyapman…", listen:"🎙 Gapiring, eshityapman", think:"💭 O‘ylayapman…", speak:"🔊 Gapiryapman", end:"👋 Xayr", sleep:"💤 «Ey AI» deng, shu yerdaman"};
 function callState(s){
   if (!call) { return; }
   call.state = s; call.since = Date.now(); call.buf = []; call.pre = []; call.voiced = 0; call.quiet = 0;
@@ -4718,10 +4718,11 @@ function endCall(note){
   if (c.ctx) { c.ctx.close(); }
   st.callNote = note || ""; renderRobot();
 }
+function after(c){ if (c.next === "end") { endCall("Suhbat tugadi."); } else { callState(c.next); } }
 function say(src, next){ if (!call) { return; } call.next = next; callState("speak"); play(src); }
 function spoken(){
   if (!call || call.state !== "speak" || player.getAttribute("src") === QUIET) { return; }
-  var c = call; setTimeout(function(){ if (call === c && c.state === "speak") { callState(c.next); } }, 350);
+  var c = call; setTimeout(function(){ if (call === c && c.state === "speak") { after(c); } }, 350);
 }
 player.addEventListener("ended", spoken);
 player.addEventListener("error", spoken);
@@ -4745,7 +4746,7 @@ function hear(c, x){
   if (call !== c) { return; }
   if (document.hidden || st.tab !== "robot" || st.bot !== c.bot || st.pane !== "chat") { endCall(); return; }
   var idle = (Date.now() - c.since) / 1000;
-  if (c.state === "speak" && idle > 60) { callState(c.next); return; }
+  if (c.state === "speak" && idle > 60) { after(c); return; }
   if (c.state !== "listen" && c.state !== "sleep") { return; }
   var sum = 0, sec = x.length / c.ctx.sampleRate;
   for (var i = 0; i < x.length; i++) { sum += x[i] * x[i]; }
@@ -4787,6 +4788,7 @@ function sendVoice(c, audio){
     if (r.what === "ignore") { callState(asleep ? "sleep" : "listen"); if (asleep) { c.since = since; } return; }
     if (r.what === "wake") { say("/say/wake", "listen"); return; }
     if (r.what === "bye") { say("/say/bye", "sleep"); return; }
+    if (r.what === "end") { say("/say/end", "end"); return; }
     (st.chat[c.bot] = st.chat[c.bot] || []).push([r.question, r.answer]); renderRobot();
     if (r.audio) { say("data:audio/mpeg;base64," + r.audio, "listen"); } else { callState("listen"); }
   }).catch(function(e){ if (call === c) { endCall(e.message); } });
