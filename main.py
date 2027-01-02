@@ -593,7 +593,7 @@ def render_signal(code: str, sig: dict, comment: str | None, stamp: int, created
     return "\n".join(lines)
 
 
-async def _run_gemini(prompt: str, temperature: float = 0.0) -> str | None:
+async def _run_gemini(prompt: str | list, temperature: float = 0.0) -> str | None:
     if _client is None:
         return None
     try:
@@ -4702,10 +4702,104 @@ function talk(){
 player.addEventListener("playing", function(){ if (!frame) { talk(); } });
 function play(src){ if (st.mute) { return; } player.src = src; measure(src); var p = player.play(); if (p && p.catch) { p.catch(function(){}); } }
 function hush(){ player.pause(); }
+// ---- qo‘ng‘iroq: mikrofon ochiq turadi, gap tugaganda yuboriladi, robot gapirayotganda eshitilmaydi
+var call = null;
+var CALLTXT = {wait:"⏳ Ulanyapman…", listen:"🎙 Gapiring, eshityapman", think:"💭 O‘ylayapman…", speak:"🔊 Gapiryapman", sleep:"💤 «Ey AI» deng, shu yerdaman"};
+function callState(s){
+  if (!call) { return; }
+  call.state = s; call.since = Date.now(); call.buf = []; call.pre = []; call.voiced = 0; call.quiet = 0;
+  var el = document.getElementById("callst"); if (el) { el.textContent = CALLTXT[s]; }
+}
+function endCall(note){
+  if (!call) { return; }
+  var c = call; call = null; hush();
+  if (c.stream) { c.stream.getTracks().forEach(function(t){ t.stop(); }); }
+  if (c.node) { c.node.disconnect(); c.src.disconnect(); }
+  if (c.ctx) { c.ctx.close(); }
+  st.callNote = note || ""; renderRobot();
+}
+function say(src, next){ if (!call) { return; } call.next = next; callState("speak"); play(src); }
+function spoken(){
+  if (!call || call.state !== "speak" || player.getAttribute("src") === QUIET) { return; }
+  var c = call; setTimeout(function(){ if (call === c && c.state === "speak") { callState(c.next); } }, 350);
+}
+player.addEventListener("ended", spoken);
+player.addEventListener("error", spoken);
+function startCall(){
+  var Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !Ctx) { st.callNote = "Bu telefonda mikrofon ishlamadi. Pastga yozib so‘rang."; renderRobot(); return; }
+  st.mute = false; st.callNote = ""; play(QUIET);
+  var c = call = {bot: st.bot, state: "wait", since: Date.now(), floor: 0.005, buf: [], pre: [], voiced: 0, quiet: 0, ctx: new Ctx()};
+  renderRobot();
+  navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}}).then(function(stream){
+    if (call !== c) { stream.getTracks().forEach(function(t){ t.stop(); }); return; }
+    c.stream = stream; c.ctx.resume();
+    c.src = c.ctx.createMediaStreamSource(stream); c.node = c.ctx.createScriptProcessor(4096, 1, 1);
+    c.node.onaudioprocess = function(e){ hear(c, e.inputBuffer.getChannelData(0)); };
+    c.src.connect(c.node); c.node.connect(c.ctx.destination);
+    say("/say/open", "listen");
+    var s = document.querySelector(".stage"); if (s) { s.scrollIntoView({behavior: "smooth"}); }
+  }).catch(function(){ if (call === c) { endCall("Mikrofonga ruxsat berilmadi. Telefon sozlamalarida Telegramga mikrofonni yoqing."); } });
+}
+function hear(c, x){
+  if (call !== c) { return; }
+  if (document.hidden || st.tab !== "robot" || st.bot !== c.bot || st.pane !== "chat") { endCall(); return; }
+  var idle = (Date.now() - c.since) / 1000;
+  if (c.state === "speak" && idle > 60) { callState(c.next); return; }
+  if (c.state !== "listen" && c.state !== "sleep") { return; }
+  var sum = 0, sec = x.length / c.ctx.sampleRate;
+  for (var i = 0; i < x.length; i++) { sum += x[i] * x[i]; }
+  var v = Math.sqrt(sum / x.length), talking = v > Math.max(0.018, c.floor * 3);
+  var part = new Float32Array(x);
+  if (!c.buf.length && !talking) {
+    c.floor = c.floor * 0.9 + v * 0.1; c.pre = c.pre.concat([part]).slice(-3);
+    if (c.state === "listen" && idle > 25) { say("/say/bye", "sleep"); }
+    else if (c.state === "sleep" && idle > 180) { endCall("Qo‘ng‘iroq tugadi. Savol bo‘lsa yana bosing."); }
+    return;
+  }
+  if (!c.buf.length) { c.buf = c.pre.slice(); c.len = 0; }
+  c.buf.push(part); c.len += sec;
+  if (talking) { c.voiced += sec; c.quiet = 0; } else { c.quiet += sec; }
+  if (c.quiet < 1.1 && c.len < 15) { return; }
+  var parts = c.buf, voiced = c.voiced;
+  c.buf = []; c.pre = []; c.voiced = 0; c.quiet = 0;
+  if (c.len >= 15) { c.floor = Math.max(c.floor, v); }   // doimiy shovqin
+  if (voiced >= 0.25) { sendVoice(c, wav16(parts, c.ctx.sampleRate)); }
+}
+// 16 kHz mono WAV, base64
+function wav16(parts, rate){
+  var n = 0; parts.forEach(function(p){ n += p.length; });
+  var all = new Float32Array(n), o = 0; parts.forEach(function(p){ all.set(p, o); o += p.length; });
+  var step = rate / 16000, m = Math.floor(n / step), v = new DataView(new ArrayBuffer(44 + m * 2));
+  function str(at, s){ for (var i = 0; i < s.length; i++) { v.setUint8(at + i, s.charCodeAt(i)); } }
+  str(0, "RIFF"); v.setUint32(4, 36 + m * 2, true); str(8, "WAVEfmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 16000, true); v.setUint32(28, 32000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, m * 2, true);
+  for (var i = 0; i < m; i++) { var a = Math.floor(i * step), b = Math.max(a + 1, Math.floor((i + 1) * step)), s = 0; for (var j = a; j < b && j < n; j++) { s += all[j]; } v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, s / (b - a))) * 32767, true); }
+  var bytes = new Uint8Array(v.buffer), bin = "";
+  for (var k = 0; k < bytes.length; k += 32768) { bin += String.fromCharCode.apply(null, bytes.subarray(k, k + 32768)); }
+  return btoa(bin);
+}
+function sendVoice(c, audio){
+  var asleep = c.state === "sleep", since = c.since;
+  callState("think");
+  api("/api/robot/call", {bot: c.bot, audio: audio, standby: asleep}).then(function(r){
+    if (call !== c) { return; }
+    if (r.what === "ignore") { callState(asleep ? "sleep" : "listen"); if (asleep) { c.since = since; } return; }
+    if (r.what === "wake") { say("/say/wake", "listen"); return; }
+    if (r.what === "bye") { say("/say/bye", "sleep"); return; }
+    (st.chat[c.bot] = st.chat[c.bot] || []).push([r.question, r.answer]); renderRobot();
+    if (r.audio) { say("data:audio/mpeg;base64," + r.audio, "listen"); } else { callState("listen"); }
+  }).catch(function(e){ if (call === c) { endCall(e.message); } });
+}
+function callBox(){
+  return '<div style="margin:10px 12px 0">' + (call
+    ? '<div id="callst" style="text-align:center;font-weight:800;margin-bottom:8px">' + CALLTXT[call.state] + '</div><button class="btn ghost" data-hang="1" style="border-color:#ff5c6c;color:#ff5c6c">✕ Qo‘ng‘iroqni tugatish</button>'
+    : '<button class="btn" data-call="1">📞 Gaplashish</button>' + (st.callNote ? '<div class="mute small" style="margin-top:6px">' + esc(st.callNote) + '</div>' : '')) + '</div>';
+}
 var ASKS = ["Qanday ishlaysan?", "Qanday ulayman?", "Xavfi qanday?", "Muammom bor"];
 function chatPane(n){
   var log = st.chat[n] || [], bub = function(text, me){ return '<div style="margin:8px 12px;display:flex;justify-content:' + (me ? "flex-end" : "flex-start") + '"><div style="max-width:85%;padding:10px 13px;border-radius:14px;white-space:pre-wrap;overflow-wrap:anywhere;border:1px solid var(--line);background:' + (me ? "#1b2a63" : "#0c0d10") + '">' + esc(text) + '</div></div>'; };
-  var h = '<div style="margin:8px 12px 0;display:flex;gap:6px;justify-content:flex-end"><button class="chip" data-hear="1">▶ Salomni eshitish</button><button class="chip" data-mute="1">' + (st.mute ? "🔇 Ovoz o‘chiq" : "🔊 Ovoz yoqiq") + '</button></div>' + bub(HELLO[n], false);
+  var h = callBox() + '<div style="margin:8px 12px 0;display:flex;gap:6px;justify-content:flex-end"><button class="chip" data-hear="1">▶ Salomni eshitish</button><button class="chip" data-mute="1">' + (st.mute ? "🔇 Ovoz o‘chiq" : "🔊 Ovoz yoqiq") + '</button></div>' + bub(HELLO[n], false);
   log.forEach(function(m){ h += bub(m[0], true) + bub(m[1] === null ? "Yozyapman…" : m[1], false); });
   h += '<div style="margin:4px 12px;display:flex;flex-wrap:wrap;gap:6px">';
   ASKS.forEach(function(q){ h += '<button class="chip" data-ask="' + q + '">' + q + '</button>'; });
@@ -4720,7 +4814,7 @@ function sendChat(text){
   play(QUIET);
   var shown = function(){ return st.tab === "robot" && st.bot === n && st.pane === "chat"; };
   var done = function(a){ m[1] = a; if (shown()) { renderRobot(); } };
-  api("/api/robot/chat", {bot: n, text: text, voice: !st.mute}).then(function(r){ done(r.answer); if (r.audio && shown()) { play("data:audio/mpeg;base64," + r.audio); } }).catch(function(e){ done(e.message); });
+  api("/api/robot/chat", {bot: n, text: text, voice: !st.mute}).then(function(r){ done(r.answer); if (r.audio && shown()) { var src = "data:audio/mpeg;base64," + r.audio; if (call) { say(src, "listen"); } else { play(src); } } }).catch(function(e){ done(e.message); });
 }
 document.addEventListener("keydown", function(e){ if (e.key === "Enter" && e.target.id === "chat") { sendChat(e.target.value); } });
 
@@ -4834,11 +4928,13 @@ function render(){
 }
 
 document.addEventListener("click", function(e){
-  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry],[data-reg],[data-ea],[data-broker],[data-on],[data-off],[data-edit],[data-son],[data-soff],[data-bot],[data-pane],[data-tf],[data-sig],[data-live],[data-z],[data-mode],[data-period],[data-lot],[data-ro],[data-ask],[data-send],[data-hear],[data-mute]");
+  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry],[data-reg],[data-ea],[data-broker],[data-on],[data-off],[data-edit],[data-son],[data-soff],[data-bot],[data-pane],[data-call],[data-hang],[data-tf],[data-sig],[data-live],[data-z],[data-mode],[data-period],[data-lot],[data-ro],[data-ask],[data-send],[data-hear],[data-mute]");
   if (!t) { return; }
   if (t.hasAttribute("data-tab")) { hush(); setTab(t.getAttribute("data-tab")); }
   else if (t.hasAttribute("data-ask")) { sendChat(t.getAttribute("data-ask")); }
   else if (t.hasAttribute("data-send")) { sendChat(st.draft); }
+  else if (t.hasAttribute("data-call")) { startCall(); }
+  else if (t.hasAttribute("data-hang")) { endCall(); }
   else if (t.hasAttribute("data-hear")) { st.mute = false; play("/voice/" + st.bot); renderRobot(); }
   else if (t.hasAttribute("data-mute")) { st.mute = !st.mute; if (st.mute) { hush(); } renderRobot(); }
   else if (t.hasAttribute("data-bot")) { var to = parseInt(t.getAttribute("data-bot"), 10); st.pane = t.getAttribute("data-go") || "chat"; st.bot = to; renderRobot(); window.scrollTo(0, 0); hush(); if (to) { loadStats(); if (st.pane === "chat") { play("/voice/" + to); } } }
@@ -5295,7 +5391,7 @@ async def api_robot_stats(request):
     return _api_json({"ok": True, "connected": True, **data})
 
 
-async def _chat_ai(prompt: str) -> str | None:
+async def _chat_ai(prompt: str | list) -> str | None:
     return await _run_gemini(prompt, temperature=0.3)
 
 
@@ -5313,6 +5409,13 @@ async def api_robot_chat(request):
     if wait_s:
         return _api_json({"ok": False, "error": f"{wait_s} soniyadan keyin qayta yozing"}, 429)
     reply, kind = await robot_chat.answer(DB_NAME, uid, robot, text, _chat_ai)
+    await _report_chat(user, robot, text, reply, kind)
+    audio = await robot_chat.voice(reply) if body.get("voice") else None
+    return _api_json({"ok": True, "answer": reply, "audio": base64.b64encode(audio).decode() if audio else None})
+
+
+async def _report_chat(user, robot, text, reply, kind):
+    uid = int(user["id"])
     if kind in ("muammo", "shikoyat"):
         icon = "🔴 Shikoyat" if kind == "shikoyat" else "🟠 Muammo"
         who = html.escape(str(user.get("first_name") or uid))
@@ -5324,8 +5427,48 @@ async def api_robot_chat(request):
                 await bot.send_message(admin_id, note, parse_mode="HTML")
             except Exception as e:
                 log.warning("Shikoyat adminga yetmadi: %s", type(e).__name__)
-    audio = await robot_chat.voice(reply) if body.get("voice") else None
-    return _api_json({"ok": True, "answer": reply, "audio": base64.b64encode(audio).decode() if audio else None})
+
+
+_calls: dict[tuple[int, str], int] = {}  # (mijoz, kun) -> eshitilgan gaplar soni
+CALL_DAY_LIMIT = 150
+
+
+async def api_robot_call(request):
+    """Qo‘ng‘iroqdagi bitta gap: WAV ovoz -> matn -> ovozli javob."""
+    user = await _api_user(request)
+    if not user:
+        return _api_json({"ok": False, "error": "Telegram orqali oching"}, 401)
+    uid = int(user["id"])
+    body = await _api_body(request)
+    robot = {"1": 1, "2": 2, "3": 3, "4": 4}.get(str(body.get("bot")))
+    try:
+        wav = base64.b64decode(str(body.get("audio", "")), validate=True)
+    except ValueError:
+        wav = b""
+    if not robot or wav[:4] != b"RIFF":
+        return _api_json({"ok": False, "error": "Ovoz kelmadi"}, 400)
+    key = (uid, datetime.now(timezone.utc).date().isoformat())
+    if _calls.get(key, 0) >= CALL_DAY_LIMIT:
+        return _api_json({"ok": False, "error": "Bugungi qo‘ng‘iroq chegarasi tugadi"}, 429)
+    _calls[key] = _calls.get(key, 0) + 1
+    heard = await _chat_ai([types.Part.from_bytes(data=wav, mime_type="audio/wav"), robot_chat.TRANSCRIBE])
+    if heard is None:
+        return _api_json({"ok": False, "error": "Hozir eshita olmayapman"}, 503)
+    what, question = robot_chat.intent(heard[:500], bool(body.get("standby")))
+    if what != "ask":
+        return _api_json({"ok": True, "what": what})
+    reply, kind = await robot_chat.answer(DB_NAME, uid, robot, question, _chat_ai)
+    await _report_chat(user, robot, question, reply, kind)
+    audio = await robot_chat.voice(reply + (robot_chat.MORE if kind else ""))
+    return _api_json({"ok": True, "what": what, "question": question, "answer": reply,
+                      "audio": base64.b64encode(audio).decode() if audio else None})
+
+
+async def api_robot_say(request):
+    audio = await robot_chat.phrase_voice(request.match_info["key"]) if request.match_info["key"] in robot_chat.PHRASES else None
+    if not audio:
+        return web.Response(status=404)
+    return web.Response(body=audio, content_type="audio/mpeg")
 
 
 async def api_robot_hello(request):
@@ -6836,6 +6979,8 @@ async def start_web() -> web.AppRunner:
     app.router.add_get("/api/mt5/signal", api_mt5_signal)
     app.router.add_get("/video/{name}", media_file)
     app.router.add_get("/voice/{robot}", api_robot_hello)
+    app.router.add_get("/say/{key}", api_robot_say)
+    app.router.add_post("/api/robot/call", api_robot_call)
     app.router.add_post("/api/cloud/connect", api_cloud_connect)
     app.router.add_post("/api/cloud/disconnect", api_cloud_disconnect)
     app.router.add_post("/api/scalp/connect", api_scalp_connect)
