@@ -4073,8 +4073,7 @@ nav button.mid i{display:block;width:62px;height:62px;margin-top:-34px;border-ra
 .stage svg{position:absolute;inset:0;width:100%;height:100%}
 .stage .who{position:absolute;left:50%;bottom:0;height:88%;aspect-ratio:702/931;transform:translateX(-50%) translateY(var(--y,0px)) rotate(var(--r,0deg));transform-origin:50% 100%;filter:drop-shadow(0 0 18px rgba(0,0,0,.7));--o:0}
 .stage .who img{position:absolute;inset:0;width:100%;height:100%}
-.stage .who .jaw{clip-path:polygon(44.6% 44.8%,50.4% 45.1%,56.2% 44.8%,58% 47%,55.5% 50%,50.4% 51.3%,45.3% 50%,42.8% 47%);transform:translateY(calc(var(--o) * 1.8%))}
-.stage .who .gap{position:absolute;left:45.2%;width:10.4%;top:44.2%;height:2.8%;border-radius:50%;background:#14060a;transform:scaleY(var(--o));transform-origin:50% 25%}
+.stage .who .mouth{position:absolute;left:46%;width:8.8%;top:44.4%;height:.7%;border-radius:999px;background:#fff;box-shadow:0 0 6px 2px var(--bc),0 0 14px 3px var(--bc);opacity:calc(var(--o) * 1.4);transform:scale(calc(.45 + var(--o) * .55),calc(.6 + var(--o) * 1.2))}
 .stage .who .eye{position:absolute;top:29.4%;width:8%;height:4%;border-radius:50%;background:radial-gradient(closest-side,#fff,var(--bc) 45%,transparent);mix-blend-mode:screen;opacity:var(--o)}
 .stage .tag1,.stage .tag2{position:absolute;top:12px;padding:6px 12px;border:2px solid var(--bc);border-radius:999px;background:rgba(5,9,28,.85);font-size:12px;font-weight:800;letter-spacing:.6px;color:#fff}
 .stage .tag1{left:12px}.stage .tag2{right:12px}.stage .tag2 b{color:var(--bc)}
@@ -4088,8 +4087,8 @@ nav button.mid i{display:block;width:62px;height:62px;margin-top:-34px;border-ra
 .status u i:nth-child(2){animation-delay:.25s}.status u i:nth-child(3){animation-delay:.5s}
 .status em{font-style:normal;color:var(--green)}
 .panel{margin:10px 12px;padding:10px 0 4px;border:2px solid #24459f;border-radius:26px;background:linear-gradient(#0b1544,#070d2c);box-shadow:0 0 16px rgba(36,69,159,.45)}
-.ptabs{display:flex;gap:7px;padding:0 9px 4px}
-.ptabs button{flex:1;min-width:0;padding:11px 4px;border:2px solid #2a4796;border-radius:999px;background:#0a1238;color:#a9bbf0;font:inherit;font-size:12px;font-weight:800;white-space:nowrap}
+.ptabs{display:grid;grid-template-columns:1fr 1fr;gap:7px;padding:0 9px 4px}
+.ptabs button{min-width:0;padding:11px 4px;border:2px solid #2a4796;border-radius:999px;background:#0a1238;color:#a9bbf0;font:inherit;font-size:12px;font-weight:800;white-space:nowrap}
 .ptabs button.on{color:var(--gold);border-color:var(--gold);box-shadow:0 0 12px rgba(255,210,63,.45)}
 .ptabs button b{color:var(--green)}
 .panel .card{border:0;background:none;margin:4px 0}
@@ -4614,7 +4613,7 @@ function stageSvg(){
 function hero(d, n){
   var on = isOn(d, n), r = st.live[n], b = BOTS[n], text = "Robot ulanmagan";
   if (on) { text = r && r.open && r.open.length ? "Savdo ochiq: " + r.open[0].side + " " + money(r.open[0].profit) : "Kirish sharti kutilmoqda…"; }
-  return '<div class="stage' + (on ? " live" : "") + '" style="--bc:' + b.c + ';--bg2:' + b.c2 + '">' + stageSvg() + '<div class="who"><img src="/video/' + b.name.toLowerCase() + '.webp?v=1" alt="" draggable="false"><i class="gap"></i><img class="jaw" src="/video/' + b.name.toLowerCase() + '.webp?v=1" alt="" draggable="false"><i class="eye" style="left:37%"></i><i class="eye" style="left:56%"></i></div><span class="tag1">' + b.name + ' #' + n + '</span><span class="tag2">' + (on ? "ISHLAYAPTI" : "O‘CHIQ") + ' <b>●</b></span></div>'
+  return '<div class="stage' + (on ? " live" : "") + '" style="--bc:' + b.c + ';--bg2:' + b.c2 + '">' + stageSvg() + '<div class="who"><img src="/video/' + b.name.toLowerCase() + '.webp?v=1" alt="" draggable="false"><i class="mouth"></i><i class="eye" style="left:37%"></i><i class="eye" style="left:56%"></i></div><span class="tag1">' + b.name + ' #' + n + '</span><span class="tag2">' + (on ? "ISHLAYAPTI" : "O‘CHIQ") + ' <b>●</b></span></div>'
     + '<div class="status">' + (on ? '<u><i></i><i></i><i></i></u>' : '') + '<em>&gt;</em>' + esc(text) + '</div>';
 }
 function emptyStats(r){
