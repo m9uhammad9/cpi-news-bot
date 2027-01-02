@@ -4071,7 +4071,11 @@ nav button.mid{position:relative;flex:1.3;color:#cfe0ff;font-weight:800;letter-s
 nav button.mid i{display:block;width:62px;height:62px;margin-top:-34px;border-radius:20px;border:2px solid #38bdf8;background:#0d1a4d url(/video/volt.jpg) 50% 8%/150%;box-shadow:0 0 18px rgba(56,189,248,.75)}
 .stage{position:relative;height:390px;margin:10px 12px;border:3px solid var(--bc);border-radius:28px;overflow:hidden;background:radial-gradient(90% 70% at 50% 35%,var(--bg2) 0,#060b22 75%);box-shadow:0 0 26px var(--bc),inset 0 0 34px rgba(0,0,0,.6)}
 .stage svg{position:absolute;inset:0;width:100%;height:100%}
-.stage img{position:absolute;left:50%;bottom:0;height:88%;transform:translateX(-50%);filter:drop-shadow(0 0 18px rgba(0,0,0,.7))}
+.stage .who{position:absolute;left:50%;bottom:0;height:88%;aspect-ratio:702/931;transform:translateX(-50%) translateY(var(--y,0px)) rotate(var(--r,0deg));transform-origin:50% 100%;filter:drop-shadow(0 0 18px rgba(0,0,0,.7));--o:0}
+.stage .who img{position:absolute;inset:0;width:100%;height:100%}
+.stage .who .jaw{clip-path:polygon(44.6% 44.8%,50.4% 45.1%,56.2% 44.8%,58% 47%,55.5% 50%,50.4% 51.3%,45.3% 50%,42.8% 47%);transform:translateY(calc(var(--o) * 1.8%))}
+.stage .who .gap{position:absolute;left:45.2%;width:10.4%;top:44.2%;height:2.8%;border-radius:50%;background:#14060a;transform:scaleY(var(--o));transform-origin:50% 25%}
+.stage .who .eye{position:absolute;top:29.4%;width:8%;height:4%;border-radius:50%;background:radial-gradient(closest-side,#fff,var(--bc) 45%,transparent);mix-blend-mode:screen;opacity:var(--o)}
 .stage .tag1,.stage .tag2{position:absolute;top:12px;padding:6px 12px;border:2px solid var(--bc);border-radius:999px;background:rgba(5,9,28,.85);font-size:12px;font-weight:800;letter-spacing:.6px;color:#fff}
 .stage .tag1{left:12px}.stage .tag2{right:12px}.stage .tag2 b{color:var(--bc)}
 .stage .tk line{stroke:var(--mute);stroke-width:5;stroke-linecap:round;opacity:.28}
@@ -4610,7 +4614,7 @@ function stageSvg(){
 function hero(d, n){
   var on = isOn(d, n), r = st.live[n], b = BOTS[n], text = "Robot ulanmagan";
   if (on) { text = r && r.open && r.open.length ? "Savdo ochiq: " + r.open[0].side + " " + money(r.open[0].profit) : "Kirish sharti kutilmoqda…"; }
-  return '<div class="stage' + (on ? " live" : "") + '" style="--bc:' + b.c + ';--bg2:' + b.c2 + '">' + stageSvg() + '<img src="/video/' + b.name.toLowerCase() + '.webp?v=1" alt="" draggable="false"><span class="tag1">' + b.name + ' #' + n + '</span><span class="tag2">' + (on ? "ISHLAYAPTI" : "O‘CHIQ") + ' <b>●</b></span></div>'
+  return '<div class="stage' + (on ? " live" : "") + '" style="--bc:' + b.c + ';--bg2:' + b.c2 + '">' + stageSvg() + '<div class="who"><img src="/video/' + b.name.toLowerCase() + '.webp?v=1" alt="" draggable="false"><i class="gap"></i><img class="jaw" src="/video/' + b.name.toLowerCase() + '.webp?v=1" alt="" draggable="false"><i class="eye" style="left:37%"></i><i class="eye" style="left:56%"></i></div><span class="tag1">' + b.name + ' #' + n + '</span><span class="tag2">' + (on ? "ISHLAYAPTI" : "O‘CHIQ") + ' <b>●</b></span></div>'
     + '<div class="status">' + (on ? '<u><i></i><i></i><i></i></u>' : '') + '<em>&gt;</em>' + esc(text) + '</div>';
 }
 function emptyStats(r){
@@ -4651,7 +4655,34 @@ var HELLO = __HELLO__;
 // bitta pleyer: Telegram ovozga faqat tugma bosilgandan keyin ruxsat beradi
 var player = new Audio();
 var QUIET = "data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA==";
-function play(src){ if (st.mute) { return; } player.src = src; var p = player.play(); if (p && p.catch) { p.catch(function(){}); } }
+var loud = [], shownO = 0, frame = 0;
+// ovoz balandligi oldindan o‘lchanadi (har 50 ms), og‘iz shunga qarab ochiladi
+function measure(src){
+  var Ctx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  loud = [];
+  if (!Ctx || src === QUIET) { return; }
+  fetch(src).then(function(r){ return r.arrayBuffer(); }).then(function(raw){
+    return new Promise(function(ok, no){ new Ctx(1, 1, 44100).decodeAudioData(raw, ok, no); });
+  }).then(function(buf){
+    var x = buf.getChannelData(0), n = Math.floor(buf.sampleRate / 20), out = [], top = 0.01;
+    for (var i = 0; i < x.length; i += n) { var sum = 0, end = Math.min(x.length, i + n); for (var j = i; j < end; j++) { sum += x[j] * x[j]; } var v = Math.sqrt(sum / (end - i)); top = Math.max(top, v); out.push(v); }
+    if (player.getAttribute("src") === src) { loud = out.map(function(v){ return Math.min(1, v / top * 1.4); }); }
+  }).catch(function(){});
+}
+function talk(){
+  var who = document.querySelector(".stage .who"), t = player.currentTime, on = !player.paused && !player.ended && player.getAttribute("src") !== QUIET;
+  // o‘lchab bo‘lmasa, taxminiy harakat
+  var want = !on ? 0 : loud.length ? loud[Math.floor(t * 20)] || 0 : Math.abs(Math.sin(t * 11) * Math.sin(t * 3.7));
+  shownO += (want - shownO) * 0.45;
+  if (who) {
+    who.style.setProperty("--o", shownO.toFixed(3));
+    who.style.setProperty("--y", (on ? Math.sin(t * 5) * 3 - shownO * 3 : 0).toFixed(1) + "px");
+    who.style.setProperty("--r", (on ? Math.sin(t * 2.3) * 1.1 : 0).toFixed(2) + "deg");
+  }
+  frame = on || shownO > 0.01 ? requestAnimationFrame(talk) : 0;
+}
+player.addEventListener("playing", function(){ if (!frame) { talk(); } });
+function play(src){ if (st.mute) { return; } player.src = src; measure(src); var p = player.play(); if (p && p.catch) { p.catch(function(){}); } }
 function hush(){ player.pause(); }
 var ASKS = ["Qanday ishlaysan?", "Qanday ulayman?", "Xavfi qanday?", "Muammom bor"];
 function chatPane(n){
