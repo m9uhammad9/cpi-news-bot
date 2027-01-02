@@ -3843,6 +3843,7 @@ async def users_stats_text() -> str:
         cloud = await one(f"SELECT COUNT(*) FROM mt5_cloud WHERE status = 'on' AND {no_admin}", admins)
         scalp = await one(f"SELECT COUNT(*) FROM mt5_scalp WHERE status = 'on' AND {no_admin}", admins)
         razgon = await one(f"SELECT COUNT(*) FROM mt5_razgon WHERE status = 'on' AND {no_admin}", admins)
+        ote = await one(f"SELECT COUNT(*) FROM mt5_ote WHERE status = 'on' AND {no_admin}", admins)
 
     paid = sum(plans.values())
     tariffs = "\n".join(f"{PLAN_ICON[n]} {PLANS[n][0]}: <b>{plans.get(n, 0)}</b>" for n in PLANS)
@@ -3859,7 +3860,8 @@ async def users_stats_text() -> str:
         f"📥 Fayl yuklab olgan: MT5 <b>{files.get('mt5', 0)}</b>, MT4 <b>{files.get('mt4', 0)}</b> (bugundan sanaladi)\n"
         f"📱 AURUM telefondan ulangan: <b>{cloud}</b>\n"
         f"⚡ VOLT ulangan: <b>{scalp}</b>\n"
-        f"🔥 NITRO ulangan: <b>{razgon}</b>"
+        f"🔥 NITRO ulangan: <b>{razgon}</b>\n"
+        f"🎯 OTE ulangan: <b>{ote}</b>"
     )
 
 
@@ -4209,26 +4211,27 @@ function cloudCard(c, m){
 }
 
 function scalpCard(c, kind){
-  var name = kind === "razgon" ? "NITRO" : "VOLT";
+  var name = {scalp:"VOLT", razgon:"NITRO", ote:"OTE"}[kind];
   if (!c.available) { return ""; }
-  var h = '<div class="card"><b>⚡ ' + name + (kind === "razgon" ? ' · SMC sinov robot' : ' · Skalp robot') + '</b>';
+  var h = '<div class="card"><b>⚡ ' + name + (kind === "scalp" ? ' · Skalp robot' : ' · SMC sinov robot') + '</b>';
   var off = '<button class="btn ghost" data-soff="' + kind + '">';
-  if (c.status === "on") { return h + '<p>✅ Ulangan: hisob ' + esc(c.login) + (kind === "razgon" ? '' : ', lot ' + esc(c.lot)) + '</p><p>Bugun: ' + esc(c.trades) + ' ta savdo, natija ' + esc(c.profit) + '</p>' + off + name + ' ni uzish</button></div>'; }
+  if (c.status === "on") { return h + '<p>✅ Ulangan: hisob ' + esc(c.login) + (kind !== "scalp" ? '' : ', lot ' + esc(c.lot)) + '</p><p>Bugun: ' + esc(c.trades) + ' ta savdo, natija ' + esc(c.profit) + '</p>' + off + name + ' ni uzish</button></div>'; }
   if (c.status === "connecting" || c.status === "removing") { return h + '<p class="mute">⏳ ' + (c.status === "connecting" ? "Ulanmoqda, 1-3 daqiqa kuting…" : "Uzilmoqda…") + '</p>' + off + 'Bekor qilish</button></div>'; }
   var inp = ' style="width:100%;margin-top:8px;padding:14px;border-radius:14px;border:1px solid var(--line);background:#0c0d10;color:var(--text);font:inherit;font-size:16px"';
   if (c.status === "error") { h += '<p class="dn">' + esc(c.error) + '</p>'; }
-  return h + '<p class="mute small">Alohida MT5 hisob kerak. ' + (c.admin && kind !== "razgon" ? 'Siz admin sifatida istalgan hisobni ulay olasiz.' : 'Faqat demo hisobda ishlaydi.') + '</p>'
+  return h + '<p class="mute small">Alohida MT5 hisob kerak. ' + (c.admin && kind === "scalp" ? 'Siz admin sifatida istalgan hisobni ulay olasiz.' : 'Faqat demo hisobda ishlaydi.') + '</p>'
     + '<input data-s="login" inputmode="numeric" maxlength="12" placeholder="Hisob raqami" value="' + esc(st.scalp.login) + '"' + inp + '>'
     + '<input data-s="server" autocapitalize="off" placeholder="Server nomi" value="' + esc(st.scalp.server) + '"' + inp + '>'
     + '<input data-s="password" type="password" autocomplete="off" placeholder="Savdo paroli" value="' + esc(st.scalp.password) + '"' + inp + '>'
-    + (kind === "razgon" ? '<div class="mute small" style="margin-top:8px">Lot doim 0.01: bu usul hali sinovda.</div>' : '<input data-s="lot" inputmode="decimal" placeholder="Lot" value="' + esc(st.scalp.lot) + '"' + inp + '>')
+    + (kind !== "scalp" ? '<div class="mute small" style="margin-top:8px">Lot doim 0.01: bu usul hali sinovda.</div>' : '<input data-s="lot" inputmode="decimal" placeholder="Lot" value="' + esc(st.scalp.lot) + '"' + inp + '>')
     + '<button class="btn" data-son="' + kind + '">⚡ ' + name + ' ni ulash</button>'
     + '<div class="dn small" style="margin-top:8px">' + RISK[kind] + '</div></div>';
 }
 
 var RISK = {
   scalp: "Sinovda (2024–2026 narxlari, M1) bu sxema zarar qilgan. Foyda kafolatlanmaydi.",
-  razgon: "Sinov roboti. Bu usul 2024–2026 narxlaridagi sinovda zarar qilgan. Foyda kafolatlanmaydi."
+  razgon: "Sinov roboti. Bu usul 2024–2026 narxlaridagi sinovda zarar qilgan. Foyda kafolatlanmaydi.",
+  ote: "Sinov roboti. 2024–2026 sinovida 2024 va 2025-yillar zarar, faqat 2026 foyda bo‘lgan. Foyda kafolatlanmaydi."
 };
 
 function mt5Card(m){
@@ -4256,12 +4259,14 @@ function mt5Card(m){
 var HOW = {
   1: ["Bot oltinning 15 daqiqalik grafigida narx oldingi cho‘qqi yoki tubni yorib o‘tishini kuzatadi.", "Harakat boshlangan joy zona deb belgilanadi va narx shu zonaga qaytishi kutiladi.", "Zonada 1 daqiqalik grafik kerakli tomonga burilsa signal chiqadi va ulangan hisobingizda savdo SL va TP bilan ochiladi.", "SL zona ortida turadi, TP1 esa SL masofasining 2 barobari.", "Savdo TP1, SL yoki 3 kun tugashi bilan yopiladi. Keyin robot keyingi signalni kutadi.", "Telefondan ulangan robot: mablag‘ bir kunda 5% kamaysa, ertagacha yangi savdo ochmaydi."],
   2: ["VOLT alohida hisobingizda M1 grafikni kuzatadi.", "Narx ikki marta bir cho‘qqiga (yoki tubga) chiqib, keyin yorib o‘tishini kutadi: bu likvidlik yig‘ilishi.", "Qolgan bo‘shliqqa (FVG) narx qaytganda savdo ochadi. SL cho‘qqi ortida, TP undan 2 baravar uzoq.", "Kuniga 30 tagacha savdo. Ketma-ket 3 zarardan keyin 30 daqiqa dam oladi. Mablag‘ 5% kamaysa, ertagacha to‘xtaydi.", "Dushanba–juma 12:00–01:00 (Toshkent), muhim yangilik paytida kirmaydi."],
-  3: ["NITRO alohida demo hisobingizda M5 grafikni kuzatadi.", "Narx oxirgi tub (yoki cho‘qqi) ortiga chiqib likvidlikni yechishini, keyin keskin qaytishini kutadi.", "Qaytishda qolgan zonaning (order blok va FVG) 70% iga narx kelganda savdo ochadi. SL zona ortida, TP 60 pips.", "Lot 0.01. Kuniga 10 tagacha savdo. Ketma-ket 3 zarardan keyin 30 daqiqa dam oladi. Mablag‘ 10% kamaysa, ertagacha to‘xtaydi.", "Sinov roboti: faqat demo hisobda ishlaydi."]
+  3: ["NITRO alohida demo hisobingizda M5 grafikni kuzatadi.", "Narx oxirgi tub (yoki cho‘qqi) ortiga chiqib likvidlikni yechishini, keyin keskin qaytishini kutadi.", "Qaytishda qolgan zonaning (order blok va FVG) 70% iga narx kelganda savdo ochadi. SL zona ortida, TP 60 pips.", "Lot 0.01. Kuniga 10 tagacha savdo. Ketma-ket 3 zarardan keyin 30 daqiqa dam oladi. Mablag‘ 10% kamaysa, ertagacha to‘xtaydi.", "Sinov roboti: faqat demo hisobda ishlaydi."],
+  4: ["OTE alohida demo hisobingizda M5 grafikni kuzatadi.", "Ikki teng cho‘qqi (yoki tub) paydo bo‘lishini kutadi: u yerda likvidlik yig‘ilgan.", "Narx impulsning 0.786 qismiga qaytib, BPR zonasiga tushganda savdo ochadi. SL zona ortida, TP impuls cho‘qqisida.", "Lot 0.01. Dushanba–juma 12:00–01:00 (Toshkent), muhim yangilik paytida kirmaydi.", "Kuniga 10 tagacha savdo. Ketma-ket 3 zarardan keyin 30 daqiqa dam oladi. Mablag‘ 10% kamaysa, ertagacha to‘xtaydi.", "Sinov roboti: faqat demo hisobda ishlaydi."]
 };
 var BOTS = {
   1: {name:"AURUM", sub:"XAUUSD · Barqaror robot", line:"Barqaror: bitta aniq savdo", tag:"BARQAROR", c:"#f5c542", c2:"#4a3a06", body:["#6b5410","#ffe58a","#d4a728","#4d3b08"]},
   2: {name:"VOLT", sub:"XAUUSD · Skalp robot", line:"Skalp: ko‘p savdo, xavfli", tag:"SKALP", c:"#4da3ff", c2:"#0a2f66", body:["#173a6e","#9fcbff","#3d7ed0","#0e2547"]},
-  3: {name:"NITRO", sub:"XAUUSD · SMC sinov robot", line:"SMC: sinov, faqat demo", tag:"SINOV", c:"#ff5d7a", c2:"#5c0a1e", body:["#6e1730","#ffa3b5","#cf3d5e","#470e1f"]}
+  3: {name:"NITRO", sub:"XAUUSD · SMC sinov robot", line:"SMC: sinov, faqat demo", tag:"SINOV", c:"#ff5d7a", c2:"#5c0a1e", body:["#6e1730","#ffa3b5","#cf3d5e","#470e1f"]},
+  4: {name:"OTE", sub:"XAUUSD · SMC sinov robot", line:"OTE + BPR: sinov, faqat demo", tag:"SINOV", c:"#34d399", c2:"#064e3b", body:["#14532d","#a7f3d0","#10b981","#052e16"]}
 };
 
 function art(n, face){
@@ -4512,7 +4517,7 @@ function howCard(n){
   return h + '</div>';
 }
 
-function isOn(d, n){ return d[["cloud", "scalp", "razgon"][n - 1]].status === "on"; }
+function isOn(d, n){ return d[["cloud", "scalp", "razgon", "ote"][n - 1]].status === "on"; }
 
 function chartTabs(){
   var h = '<div class="tfs">';
@@ -4548,7 +4553,7 @@ function robotList(d){
   var h = '<div class="duo">';
   [2, 1, 3].forEach(function(n){ h += '<div class="pic' + (n === 1 ? ' mid' : '') + '" style="--bc:' + BOTS[n].c + '" data-bot="' + n + '"><span>' + art(n) + '</span><b>' + BOTS[n].name + '</b></div>'; });
   h += '</div><div class="card"><div class="r1"><b>ROBOTLAR</b><span class="mute small">HOLAT</span></div><table class="bots" style="margin-top:8px">';
-  [1, 2, 3].forEach(function(n){ var b = BOTS[n];
+  [1, 2, 3, 4].forEach(function(n){ var b = BOTS[n];
     h += '<tr data-bot="' + n + '"><td style="width:74px"><span class="ava">' + art(n, true) + '</span></td><td><b>' + b.name + '</b><div class="mute small">' + b.line + '</div></td><td class="small">' + (isOn(d, n) ? '<span class="up">● ULANGAN</span>' : '<span class="mute">○ ULANMAGAN</span>') + ' ›</td></tr>'; });
   h += '</table></div><div style="margin:0 14px"><button class="btn" data-bot="1" data-go="connect">Ulash</button></div>';
   return h + '<div class="card"><b>VIDEO: HISOBNI ULASH</b><video controls playsinline preload="metadata" poster="/video/ulash.jpg?v=8" src="/video/ulash.mp4?v=8" style="width:100%;margin-top:12px;border-radius:4px;background:#000"></video></div>'
@@ -4656,7 +4661,8 @@ function renderRobot(){
   } else if (st.pane === "connect" && n === 1) {
     h += cloudCard(d.cloud, d.mt5) + mt5Card(d.mt5);
   } else if (st.pane === "connect") {
-    h += scalpCard(n === 3 ? d.razgon : d.scalp, n === 3 ? "razgon" : "scalp") || '<div class="card">' + b.name + ' ni ulash uchun avval AURUM bo‘limida hisobingizni tasdiqlating.<button class="btn" data-bot="1">Hisobni tasdiqlatish</button></div>';
+    var kind = {2:"scalp", 3:"razgon", 4:"ote"}[n];
+    h += scalpCard(d[kind], kind) || '<div class="card">' + b.name + ' ni ulash uchun avval AURUM bo‘limida hisobingizni tasdiqlating.<button class="btn" data-bot="1">Hisobni tasdiqlatish</button></div>';
   }
   view.innerHTML = h;
 }
@@ -5181,7 +5187,7 @@ async def api_robot_stats(request):
         return _api_json({"ok": False, "error": "Telegram orqali oching"}, 401)
     body = await _api_body(request)
     tables = {"1": ("mt5_cloud", mt5_cloud.MAGIC)}
-    for n, kind in (("2", "scalp"), ("3", "razgon")):
+    for n, kind in (("2", "scalp"), ("3", "razgon"), ("4", "ote")):
         tables[n] = (mt5_scalp.BOTS[kind]["table"], mt5_scalp.BOTS[kind]["magic"])
     target = tables.get(str(body.get("bot")))
     if not target:
@@ -5852,7 +5858,7 @@ MEDIA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "media")
 
 async def media_file(request):
     name = request.match_info["name"]
-    if name not in ("ulash.mp4", "ulash.jpg", "volt.jpg", "aurum.jpg", "nitro.jpg", "volt.webp", "aurum.webp", "nitro.webp"):
+    if name not in ("ulash.mp4", "ulash.jpg", "volt.jpg", "aurum.jpg", "nitro.jpg", "ote.jpg", "volt.webp", "aurum.webp", "nitro.webp", "ote.webp"):
         raise web.HTTPNotFound()
     return web.FileResponse(os.path.join(MEDIA_DIR, name))
 
@@ -5867,8 +5873,9 @@ async def api_cloud_connect(request):
         return _api_json({"ok": False, "error": "Avval hisobingiz tasdiqlanishi va obuna faol bo‘lishi kerak"}, 403)
     async with aiosqlite.connect(DB_NAME) as db:
         cur = await db.execute(
-            "SELECT 1 FROM mt5_scalp WHERE login = ? UNION SELECT 1 FROM mt5_razgon WHERE login = ?",
-            (acc["account"], acc["account"]))
+            "SELECT 1 FROM mt5_scalp WHERE login = ? UNION SELECT 1 FROM mt5_razgon WHERE login = ? "
+            "UNION SELECT 1 FROM mt5_ote WHERE login = ?",
+            (acc["account"],) * 3)
         if await cur.fetchone():
             return _api_json({"ok": False, "error": "Bu hisobda Tez robot ishlayapti. Boshqa hisob kerak."}, 400)
     body = await _api_body(request)

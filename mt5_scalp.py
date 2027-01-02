@@ -1,8 +1,9 @@
-"""VOLT (skalping, M1) va NITRO (razgon, M5): alohida MT5 hisoblarda.
+"""VOLT (skalping, M1), NITRO (razgon, M5) va OTE (M5): alohida MT5 hisoblarda.
 
 VOLT grafik sxemasi bilan kiradi (teng cho'qqi/tub, yorib o'tish, FVG ga qaytish), TP 1:2.
 NITRO videodagi SMC usulini sinaydi: likvidlik yechilishi, order blok + FVG, zonaning 70% idan kirish.
-VOLT admin bo'lmaganlar uchun faqat demo hisobda; NITRO hamma uchun faqat demo va 0.01 lot.
+VOLT admin bo'lmaganlar uchun faqat demo hisobda; NITRO va OTE hamma uchun faqat demo va 0.01 lot.
+OTE: teng cho‘qqilar, impulsning 0.786 qismiga qaytish va BPR; TP impuls cho‘qqisida.
 """
 import asyncio
 import logging
@@ -21,6 +22,8 @@ BOTS = {
               "day_loss": 0.05, "max_trades": 30, "max_lot": 0.10},
     "razgon": {"name": "NITRO", "table": "mt5_razgon", "magic": 20261226, "tf": 5, "risk": None,
                "day_loss": 0.10, "max_trades": 10, "max_lot": 0.01, "demo_only": True, "bars": 400},
+    "ote": {"name": "OTE", "table": "mt5_ote", "magic": 20261227, "tf": 5, "risk": None,
+            "day_loss": 0.10, "max_trades": 10, "max_lot": 0.01, "demo_only": True, "bars": 600},
 }
 MIN_SL = 0.50  # $: bundan yaqin SL spred ichida qoladi
 MAX_SPREAD = 0.30
@@ -106,6 +109,64 @@ def smc_setup(candles: list[dict]) -> dict | None:
 
 BOTS["scalp"]["setup"] = setup
 BOTS["razgon"]["setup"] = smc_setup
+
+
+OTE_TTL = 60     # kutilayotgan kirish shuncha M5 shamdan keyin bekor bo‘ladi
+OTE_LEVEL = 0.786
+
+
+def _ote_zones(b: list) -> list[tuple]:
+    """BUY: (paydo bo‘lgan sham, kirish, SL, TP). b: (o, h, l, c), hammasi yopilgan."""
+    n_bars = len(b)
+    atr = [sum(x[1] - x[2] for x in b[i - 49:i + 1]) / 50 if i >= 49 else None for i in range(n_bars)]
+    highs, out = [], []
+    for i in range(SWING * 2, n_bars):
+        p = i - SWING
+        if b[p][1] != max(x[1] for x in b[p - SWING:i + 1]):
+            continue
+        highs.append(p)
+        a = atr[i]
+        if len(highs) < 2 or a is None:
+            continue
+        q1, q2 = highs[-2], highs[-1]
+        if abs(b[q1][1] - b[q2][1]) > 0.5 * a:  # teng cho‘qqilar = likvidlik
+            continue
+        top = max(x[1] for x in b[q1:i + 1])
+        g = min(range(max(q1 - 60, 0), q1 + 1), key=lambda j: b[j][2])  # impuls boshi
+        leg = top - b[g][2]
+        if leg < 4 * a or min(x[2] for x in b[q1:i + 1]) < top - 0.618 * leg:
+            continue
+        entry = top - OTE_LEVEL * leg
+        up = [(b[j - 2][1], b[j][2]) for j in range(g + 2, q1 + 1) if b[j][2] > b[j - 2][1]]
+        down = [(b[j][1], b[j - 2][2]) for j in range(max(g - 60, 2), g + 1) if b[j][1] < b[j - 2][2]]
+        bpr = ((max(x, u), min(y, w)) for x, y in up for u, w in down if max(x, u) < min(y, w))
+        zone = next((z for z in bpr if z[0] <= entry + 0.5 * a and z[1] >= entry - 0.5 * a), None)
+        if zone:
+            sl = min(zone[0], entry - 0.5 * a) - 0.1 * a
+            if top - entry >= 1.5 * (entry - sl):
+                out.append((i, entry, sl, top))
+    return out
+
+
+def ote_setup(candles: list[dict]) -> dict | None:
+    """OTE: narx kirishga birinchi marta hozir ochiq turgan M5 shamda yetib kelgan bo‘lsa."""
+    if len(candles) < 200:
+        return None
+    price, last = candles[-1]["c"], len(candles) - 1
+    for side, sg in (("BUY", 1), ("SELL", -1)):
+        # sell = narxlari teskari (manfiy) qilingan buy
+        b = [(x["o"], x["h"], x["l"], x["c"]) if sg > 0 else (-x["o"], -x["l"], -x["h"], -x["c"]) for x in candles]
+        p = sg * price
+        for n, entry, sl, tp in reversed(_ote_zones(b[:-1])):
+            if last - n > OTE_TTL or b[-1][2] > entry or any(x[2] <= entry or x[1] >= tp for x in b[n + 1:last]):
+                continue
+            if sl + MIN_SL <= p <= entry + 0.25 * (entry - sl):
+                return {"side": side, "sl": p - sl, "tp": tp - p,
+                        "key": f"{side}:{sg * entry:.2f}:{candles[n]['t']:%m%d%H%M}"}
+    return None
+
+
+BOTS["ote"]["setup"] = ote_setup
 
 
 def lot_for(bot: dict, equity: float, sl: float, lot: float) -> float:
