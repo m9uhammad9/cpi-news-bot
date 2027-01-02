@@ -1,9 +1,14 @@
 """Mini ilovadagi robot suhbati: robot mijozga o‘z tizimini tushuntiradi, adminga savol va shikoyatlarni yetkazadi."""
+import asyncio
 import html
+import logging
 import re
 from datetime import datetime, timedelta, timezone
 
 import aiosqlite
+import edge_tts
+
+log = logging.getLogger("xauusd-bot.chat")
 
 TYPES = ("savol", "muammo", "shikoyat")
 DAY_LIMIT = 40  # bir mijozdan kuniga shuncha xabar
@@ -27,6 +32,61 @@ FACTS = {
 COMMON = ("Hamma robot uchun: foyda kafolatlanmaydi. Parol MetaApi bulut xizmatiga yuboriladi, botda saqlanmaydi. "
           "Odatda dushanba–juma ishlaydi, dam olish kunlari bozor yopiq. To‘lov va obuna: mini ilovaning Obuna bo‘limi. "
           "Admin bilan bog‘lanish: botdagi 'Admin bilan bog‘lanish' tugmasi.")
+
+# robot bosilganda aytiladigan salom (ekranda ham shu matn)
+HELLO = {
+    1: "Assalomu alaykum. Men AURUM, barqaror robotman. Oltin narxi muhim zonaga qaytishini kutaman va bitta aniq savdo "
+       "ochaman, zarar chegarasi va foyda nishoni bilan. Foyda kafolatlamayman. Nimani bilmoqchisiz?",
+    2: "Salom. Men VOLT, skalp robotman. Bir daqiqalik grafikda tez-tez savdo ochaman, shuning uchun xavfliman. "
+       "Sinovda zarar qilganman. Savolingiz bormi?",
+    3: "Salom. Men NITRO, sinov robotiman. Besh daqiqalik grafikda likvidlik yechilgandan keyin kiraman. "
+       "Faqat demo hisobda ishlayman. Nimani tushuntiray?",
+    4: "Salom. Men OTE, sinov robotiman. Ikki teng cho‘qqidan keyin narx chuqur qaytganda kiraman. "
+       "Faqat demo hisobda ishlayman. Nima qiziqtiryapti?",
+}
+
+# o‘zbek kirill matnini ovoz o‘qiy olmaydi, shuning uchun lotinga o‘giriladi
+_LATIN = dict(zip("абвгдежзийклмнопрстуфхэўқғҳъыь",
+                  "a b v g d e j z i y k l m n o p r s t u f x e o‘ q g‘ h ’ i".split() + [""]))
+_LATIN.update({"ё": "yo", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "sh", "ю": "yu", "я": "ya"})
+_hello_audio: dict[int, bytes] = {}
+
+
+def speech(text: str) -> tuple[str, str]:
+    """(ovoz, o‘qiladigan matn)."""
+    low = text.lower()
+    cyrillic = re.search("[а-яё]", low)
+    # ruscha: kirill, lekin o‘zbek harflari yo‘q va ruschaga xos ы/щ yoki keng tarqalgan so‘zlar bor
+    if cyrillic and not re.search("[ўқғҳ]", low) and re.search(r"[ыщ]|\b(я|вы|не|что|как|это|для)\b", low):
+        return "ru-RU-SvetlanaNeural", text
+    if cyrillic:
+        text = "".join(_LATIN.get(ch, _LATIN.get(ch.lower(), ch)) for ch in text)
+    return "uz-UZ-MadinaNeural", text
+
+
+async def voice(text: str) -> bytes | None:
+    """MP3 yoki None: ovoz chiqmasa ham matnli suhbat ishlayveradi."""
+    name, text = speech(text)
+
+    async def run() -> bytes:
+        return b"".join([c["data"] async for c in edge_tts.Communicate(text[:700], name).stream() if c["type"] == "audio"])
+
+    for _ in range(2):  # xizmat ba'zan bo‘sh javob beradi
+        try:
+            if audio := await asyncio.wait_for(run(), 12):
+                return audio
+        except Exception as e:
+            log.warning("Ovoz chiqmadi: %s", type(e).__name__)
+    return None
+
+
+async def hello_voice(robot: int) -> bytes | None:
+    if robot not in _hello_audio:
+        audio = await voice(HELLO[robot])
+        if not audio:
+            return None
+        _hello_audio[robot] = audio
+    return _hello_audio[robot]
 
 
 def _now() -> datetime:

@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import hashlib
 import hmac
 import html
@@ -4125,7 +4126,7 @@ if (tg) { try { tg.ready(); tg.expand(); if (tg.disableVerticalSwipes) { tg.disa
 var INIT = tg ? (tg.initData || "") : "";
 var view = document.getElementById("view");
 var NEWS = [["all","Hammasi"],["CPI","CPI"],["NFP","NFP"],["FOMC","FOMC"],["PPI","PPI"],["CORE_CPI","Core CPI"],["GDP","GDP"],["OTHER","Boshqa"]];
-var st = {lot:0.01, tf: "1", zoom:4, off:0, yz:1, yo:0, big:false, sig:0, autotf:false, tab:"robot", mode:"tv", pane:"how", view:"", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, robot:null, stats:"today", acct:"", bot:0, edit:false, broker:"exness", form:{password:"", server:"", platform:"mt5", lot:"0.01"}, scalp:{login:"", password:"", server:"", lot:"0.01"}, chat:{}, draft:"", live:{}, period:"week", err:null};
+var st = {lot:0.01, tf: "1", zoom:4, off:0, yz:1, yo:0, big:false, sig:0, autotf:false, tab:"robot", mode:"tv", pane:"how", view:"", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, robot:null, stats:"today", acct:"", bot:0, edit:false, broker:"exness", form:{password:"", server:"", platform:"mt5", lot:"0.01"}, scalp:{login:"", password:"", server:"", lot:"0.01"}, chat:{}, draft:"", mute:false, live:{}, period:"week", err:null};
 
 function esc(s){ return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
 function toast(m){ if (tg && tg.showAlert) { tg.showAlert(m); } else { alert(m); } }
@@ -4646,16 +4647,16 @@ function panelTabs(n){
   return h + '</div>';
 }
 
-var HELLO = {
-  1: "Assalomu alaykum. Men AURUM, barqaror robotman. Oltin narxi muhim zonaga qaytishini kutib, bitta aniq savdo ochaman. Foyda kafolatlamayman. Nimani bilmoqchisiz?",
-  2: "Salom. Men VOLT, skalp robotman: 1 daqiqalik grafikda tez-tez savdo ochaman, shuning uchun xavfliman. Savolingiz bormi?",
-  3: "Salom. Men NITRO, sinov robotiman. Faqat demo hisobda, 0.01 lot bilan ishlayman. Nimani tushuntiray?",
-  4: "Salom. Men OTE, sinov robotiman. Narx chuqur qaytganda kiraman, faqat demo hisobda ishlayman. Nima qiziqtiryapti?"
-};
+var HELLO = __HELLO__;
+// bitta pleyer: Telegram ovozga faqat tugma bosilgandan keyin ruxsat beradi
+var player = new Audio();
+var QUIET = "data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA==";
+function play(src){ if (st.mute) { return; } player.src = src; var p = player.play(); if (p && p.catch) { p.catch(function(){}); } }
+function hush(){ player.pause(); }
 var ASKS = ["Qanday ishlaysan?", "Qanday ulayman?", "Xavfi qanday?", "Muammom bor"];
 function chatPane(n){
   var log = st.chat[n] || [], bub = function(text, me){ return '<div style="margin:8px 12px;display:flex;justify-content:' + (me ? "flex-end" : "flex-start") + '"><div style="max-width:85%;padding:10px 13px;border-radius:14px;white-space:pre-wrap;overflow-wrap:anywhere;border:1px solid var(--line);background:' + (me ? "#1b2a63" : "#0c0d10") + '">' + esc(text) + '</div></div>'; };
-  var h = bub(HELLO[n], false);
+  var h = '<div style="margin:8px 12px 0;display:flex;gap:6px;justify-content:flex-end"><button class="chip" data-hear="1">▶ Salomni eshitish</button><button class="chip" data-mute="1">' + (st.mute ? "🔇 Ovoz o‘chiq" : "🔊 Ovoz yoqiq") + '</button></div>' + bub(HELLO[n], false);
   log.forEach(function(m){ h += bub(m[0], true) + bub(m[1] === null ? "Yozyapman…" : m[1], false); });
   h += '<div style="margin:4px 12px;display:flex;flex-wrap:wrap;gap:6px">';
   ASKS.forEach(function(q){ h += '<button class="chip" data-ask="' + q + '">' + q + '</button>'; });
@@ -4667,8 +4668,10 @@ function sendChat(text){
   text = text.trim();
   if (!text || (log.length && log[log.length - 1][1] === null)) { return; }
   var m = [text, null]; log.push(m); st.draft = ""; renderRobot();
-  var done = function(a){ m[1] = a; if (st.tab === "robot" && st.bot === n && st.pane === "chat") { renderRobot(); } };
-  api("/api/robot/chat", {bot: n, text: text}).then(function(r){ done(r.answer); }).catch(function(e){ done(e.message); });
+  play(QUIET);
+  var shown = function(){ return st.tab === "robot" && st.bot === n && st.pane === "chat"; };
+  var done = function(a){ m[1] = a; if (shown()) { renderRobot(); } };
+  api("/api/robot/chat", {bot: n, text: text, voice: !st.mute}).then(function(r){ done(r.answer); if (r.audio && shown()) { play("data:audio/mpeg;base64," + r.audio); } }).catch(function(e){ done(e.message); });
 }
 document.addEventListener("keydown", function(e){ if (e.key === "Enter" && e.target.id === "chat") { sendChat(e.target.value); } });
 
@@ -4782,12 +4785,14 @@ function render(){
 }
 
 document.addEventListener("click", function(e){
-  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry],[data-reg],[data-ea],[data-broker],[data-on],[data-off],[data-edit],[data-son],[data-soff],[data-bot],[data-pane],[data-tf],[data-sig],[data-live],[data-z],[data-mode],[data-period],[data-lot],[data-ro],[data-ask],[data-send]");
+  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry],[data-reg],[data-ea],[data-broker],[data-on],[data-off],[data-edit],[data-son],[data-soff],[data-bot],[data-pane],[data-tf],[data-sig],[data-live],[data-z],[data-mode],[data-period],[data-lot],[data-ro],[data-ask],[data-send],[data-hear],[data-mute]");
   if (!t) { return; }
-  if (t.hasAttribute("data-tab")) { setTab(t.getAttribute("data-tab")); }
+  if (t.hasAttribute("data-tab")) { hush(); setTab(t.getAttribute("data-tab")); }
   else if (t.hasAttribute("data-ask")) { sendChat(t.getAttribute("data-ask")); }
   else if (t.hasAttribute("data-send")) { sendChat(st.draft); }
-  else if (t.hasAttribute("data-bot")) { var to = parseInt(t.getAttribute("data-bot"), 10); st.pane = t.getAttribute("data-go") || "chat"; st.bot = to; renderRobot(); window.scrollTo(0, 0); if (to) { loadStats(); } }
+  else if (t.hasAttribute("data-hear")) { st.mute = false; play("/voice/" + st.bot); renderRobot(); }
+  else if (t.hasAttribute("data-mute")) { st.mute = !st.mute; if (st.mute) { hush(); } renderRobot(); }
+  else if (t.hasAttribute("data-bot")) { var to = parseInt(t.getAttribute("data-bot"), 10); st.pane = t.getAttribute("data-go") || "chat"; st.bot = to; renderRobot(); window.scrollTo(0, 0); hush(); if (to) { loadStats(); if (st.pane === "chat") { play("/voice/" + to); } } }
   else if (t.hasAttribute("data-ro")) { st.ro = !st.ro; try { localStorage.setItem("ro", st.ro ? "1" : "0"); } catch (err) {} redraw(); }
   else if (t.hasAttribute("data-lot")) {
     // 0.1 gacha 0.01 dan, 1 gacha 0.1 dan, undan keyin 1 dan
@@ -4914,7 +4919,7 @@ TV_TZ = {"Asia/Tashkent": "Asia/Ashkhabad", "Asia/Samarkand": "Asia/Ashkhabad"}
 
 
 async def miniapp_page(request):
-    return web.Response(text=MINIAPP_HTML.replace("__TZ__", TV_TZ.get(BOT_TZ_NAME, BOT_TZ_NAME)), content_type="text/html", headers={"Cache-Control": "no-store"})
+    return web.Response(text=MINIAPP_HTML.replace("__TZ__", TV_TZ.get(BOT_TZ_NAME, BOT_TZ_NAME)).replace("__HELLO__", json.dumps(robot_chat.HELLO, ensure_ascii=False)), content_type="text/html", headers={"Cache-Control": "no-store"})
 
 
 async def api_plans(request):
@@ -5270,7 +5275,17 @@ async def api_robot_chat(request):
                 await bot.send_message(admin_id, note, parse_mode="HTML")
             except Exception as e:
                 log.warning("Shikoyat adminga yetmadi: %s", type(e).__name__)
-    return _api_json({"ok": True, "answer": reply})
+    audio = await robot_chat.voice(reply) if body.get("voice") else None
+    return _api_json({"ok": True, "answer": reply, "audio": base64.b64encode(audio).decode() if audio else None})
+
+
+async def api_robot_hello(request):
+    """Robot salomi (ovoz). Matn o‘zgarmas, shuning uchun ochiq va keshlanadi."""
+    robot = {"1": 1, "2": 2, "3": 3, "4": 4}.get(request.match_info["robot"])
+    audio = await robot_chat.hello_voice(robot) if robot else None
+    if not audio:
+        raise web.HTTPNotFound()
+    return web.Response(body=audio, content_type="audio/mpeg", headers={"Cache-Control": "public, max-age=3600"})
 
 
 async def api_send_pdf(request):
@@ -6771,6 +6786,7 @@ async def start_web() -> web.AppRunner:
     app.router.add_post("/api/mt5/file", api_mt5_file)
     app.router.add_get("/api/mt5/signal", api_mt5_signal)
     app.router.add_get("/video/{name}", media_file)
+    app.router.add_get("/voice/{robot}", api_robot_hello)
     app.router.add_post("/api/cloud/connect", api_cloud_connect)
     app.router.add_post("/api/cloud/disconnect", api_cloud_disconnect)
     app.router.add_post("/api/scalp/connect", api_scalp_connect)

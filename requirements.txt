@@ -5,3 +5,4 @@ python-dotenv==1.0.1
 google-genai==1.0.0
 tzdata==2024.2
 matplotlib==3.9.2
+edge-tts==7.4.3
