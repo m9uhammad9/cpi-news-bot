@@ -4754,7 +4754,7 @@ function hear(c, x){
   if (!c.buf.length && !talking) {
     c.floor = c.floor * 0.9 + v * 0.1; c.pre = c.pre.concat([part]).slice(-3);
     if (c.state === "listen" && idle > 25) { say("/say/bye", "sleep"); }
-    else if (c.state === "sleep" && idle > 180) { endCall("Qo‘ng‘iroq tugadi. Savol bo‘lsa yana bosing."); }
+    else if (c.state === "sleep" && idle > 180) { endCall("Suhbat tugadi. Savol bo‘lsa yana bosing."); }
     return;
   }
   if (!c.buf.length) { c.buf = c.pre.slice(); c.len = 0; }
@@ -4793,7 +4793,7 @@ function sendVoice(c, audio){
 }
 function callBox(){
   return '<div style="margin:10px 12px 0">' + (call
-    ? '<div id="callst" style="text-align:center;font-weight:800;margin-bottom:8px">' + CALLTXT[call.state] + '</div><button class="btn ghost" data-hang="1" style="border-color:#ff5c6c;color:#ff5c6c">✕ Qo‘ng‘iroqni tugatish</button>'
+    ? '<div id="callst" style="text-align:center;font-weight:800;margin-bottom:8px">' + CALLTXT[call.state] + '</div><button class="btn ghost" data-hang="1" style="border-color:#ff5c6c;color:#ff5c6c">✕ Suhbatni tugatish</button>'
     : '<button class="btn" data-call="1">📞 Gaplashish</button>' + (st.callNote ? '<div class="mute small" style="margin-top:6px">' + esc(st.callNote) + '</div>' : '')) + '</div>';
 }
 var ASKS = ["Qanday ishlaysan?", "Qanday ulayman?", "Xavfi qanday?", "Muammom bor"];
