@@ -37,6 +37,7 @@ from google import genai
 from google.genai import types
 import mt5_cloud
 import mt5_scalp
+import robot_chat
 import mt5_stats
 import channels
 import kanal
@@ -3879,6 +3880,7 @@ async def admin_menu_kb() -> InlineKeyboardMarkup:
             [InlineKeyboardButton(text=pw_btn, callback_data="adm:toggle_paywall")],
             [InlineKeyboardButton(text="📐 Grafik tahlili", callback_data="adm:tahlil")],
             [InlineKeyboardButton(text="📊 Foydalanuvchilar statistikasi", callback_data="adm:users")],
+            [InlineKeyboardButton(text="💬 Mijoz suhbatlari", callback_data="adm:chats")],
             [
                 InlineKeyboardButton(text="🔎 Kanallar: 1 hafta", callback_data="adm:ch7"),
                 InlineKeyboardButton(text="🔎 Kanallar: 1 oy", callback_data="adm:ch30"),
@@ -3908,13 +3910,15 @@ async def admin_menu_cb(callback: CallbackQuery):
         if callback.message:
             await send_analysis(callback.message)
         return
-    if action in ("users", "ch7", "ch30", "access"):
+    if action in ("users", "ch7", "ch30", "access", "chats"):
         await callback.answer()
         if callback.message:
             if action == "users":
                 text = await users_stats_text()
             elif action == "access":
                 text = await access_text()
+            elif action == "chats":
+                text = await robot_chat.report(DB_NAME, _chat_ai)
             else:
                 text = await channels.report(DB_NAME, int(action[2:]), utc_now().replace(tzinfo=None))
             await send_safe_html(callback.message, text)
@@ -4121,7 +4125,7 @@ if (tg) { try { tg.ready(); tg.expand(); if (tg.disableVerticalSwipes) { tg.disa
 var INIT = tg ? (tg.initData || "") : "";
 var view = document.getElementById("view");
 var NEWS = [["all","Hammasi"],["CPI","CPI"],["NFP","NFP"],["FOMC","FOMC"],["PPI","PPI"],["CORE_CPI","Core CPI"],["GDP","GDP"],["OTHER","Boshqa"]];
-var st = {lot:0.01, tf: "1", zoom:4, off:0, yz:1, yo:0, big:false, sig:0, autotf:false, tab:"robot", mode:"tv", pane:"how", view:"", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, robot:null, stats:"today", acct:"", bot:0, edit:false, broker:"exness", form:{password:"", server:"", platform:"mt5", lot:"0.01"}, scalp:{login:"", password:"", server:"", lot:"0.01"}, live:{}, period:"week", err:null};
+var st = {lot:0.01, tf: "1", zoom:4, off:0, yz:1, yo:0, big:false, sig:0, autotf:false, tab:"robot", mode:"tv", pane:"how", view:"", code:"all", years:1, plans:null, hist:null, ref:null, pay:null, robot:null, stats:"today", acct:"", bot:0, edit:false, broker:"exness", form:{password:"", server:"", platform:"mt5", lot:"0.01"}, scalp:{login:"", password:"", server:"", lot:"0.01"}, chat:{}, draft:"", live:{}, period:"week", err:null};
 
 function esc(s){ return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
 function toast(m){ if (tg && tg.showAlert) { tg.showAlert(m); } else { alert(m); } }
@@ -4190,6 +4194,7 @@ setInterval(function(){ var v = document.querySelector("video"); if (grab || (v 
   if (onRobot() && !document.hidden && st.robot && !(document.activeElement && /^(INPUT|SELECT)$/.test(document.activeElement.tagName))) { loadRobot(); if (st.tab === "robot" && st.bot) { loadStats(); } } }, 20000);
 document.addEventListener("input", function(e){
   if (e.target.id === "acct") { st.acct = e.target.value; }
+  if (e.target.id === "chat") { st.draft = e.target.value; }
   var f = e.target.getAttribute("data-f"); if (f) { st.form[f] = e.target.value; }
   var q = e.target.getAttribute("data-s"); if (q) { st.scalp[q] = e.target.value; }
 });
@@ -4637,9 +4642,35 @@ function tradesPane(n){
 function panelTabs(n){
   var r = st.live[n], eq = r && typeof r.equity === "number" ? "$" + Math.round(r.equity) : "—";
   var h = '<div class="ptabs">';
-  [["trades","⇅ SAVDO"],["stats","▮ STATISTIKA"],["connect","HISOB <b>" + eq + "</b>"]].forEach(function(p){ h += '<button class="' + (st.pane === p[0] ? 'on' : '') + '" data-pane="' + p[0] + '">' + p[1] + '</button>'; });
+  [["chat","💬 SUHBAT"],["trades","⇅ SAVDO"],["stats","▮ STATISTIKA"],["connect","HISOB <b>" + eq + "</b>"]].forEach(function(p){ h += '<button class="' + (st.pane === p[0] ? 'on' : '') + '" data-pane="' + p[0] + '">' + p[1] + '</button>'; });
   return h + '</div>';
 }
+
+var HELLO = {
+  1: "Assalomu alaykum. Men AURUM, barqaror robotman. Oltin narxi muhim zonaga qaytishini kutib, bitta aniq savdo ochaman. Foyda kafolatlamayman. Nimani bilmoqchisiz?",
+  2: "Salom. Men VOLT, skalp robotman: 1 daqiqalik grafikda tez-tez savdo ochaman, shuning uchun xavfliman. Savolingiz bormi?",
+  3: "Salom. Men NITRO, sinov robotiman. Faqat demo hisobda, 0.01 lot bilan ishlayman. Nimani tushuntiray?",
+  4: "Salom. Men OTE, sinov robotiman. Narx chuqur qaytganda kiraman, faqat demo hisobda ishlayman. Nima qiziqtiryapti?"
+};
+var ASKS = ["Qanday ishlaysan?", "Qanday ulayman?", "Xavfi qanday?", "Muammom bor"];
+function chatPane(n){
+  var log = st.chat[n] || [], bub = function(text, me){ return '<div style="margin:8px 12px;display:flex;justify-content:' + (me ? "flex-end" : "flex-start") + '"><div style="max-width:85%;padding:10px 13px;border-radius:14px;white-space:pre-wrap;overflow-wrap:anywhere;border:1px solid var(--line);background:' + (me ? "#1b2a63" : "#0c0d10") + '">' + esc(text) + '</div></div>'; };
+  var h = bub(HELLO[n], false);
+  log.forEach(function(m){ h += bub(m[0], true) + bub(m[1] === null ? "Yozyapman…" : m[1], false); });
+  h += '<div style="margin:4px 12px;display:flex;flex-wrap:wrap;gap:6px">';
+  ASKS.forEach(function(q){ h += '<button class="chip" data-ask="' + q + '">' + q + '</button>'; });
+  return h + '</div><div style="margin:8px 12px;display:flex;gap:8px"><input id="chat" maxlength="500" placeholder="Xabar yozing" value="' + esc(st.draft) + '" style="flex:1;min-width:0;padding:12px;border-radius:14px;border:1px solid var(--line);background:#0c0d10;color:var(--text);font:inherit;font-size:16px"><button class="chip on" data-send="1" aria-label="Yuborish">➤</button></div>'
+    + '<div class="mute small" style="margin:0 12px 10px">Javobni sunʼiy intellekt yozadi. Suhbatni admin ko‘rishi mumkin.</div>';
+}
+function sendChat(text){
+  var n = st.bot, log = st.chat[n] = st.chat[n] || [];
+  text = text.trim();
+  if (!text || (log.length && log[log.length - 1][1] === null)) { return; }
+  var m = [text, null]; log.push(m); st.draft = ""; renderRobot();
+  var done = function(a){ m[1] = a; if (st.tab === "robot" && st.bot === n && st.pane === "chat") { renderRobot(); } };
+  api("/api/robot/chat", {bot: n, text: text}).then(function(r){ done(r.answer); }).catch(function(e){ done(e.message); });
+}
+document.addEventListener("keydown", function(e){ if (e.key === "Enter" && e.target.id === "chat") { sendChat(e.target.value); } });
 
 function renderRobot(){
   var d = st.robot, n = st.bot, term = st.tab === "terminal", key = st.tab + ":" + n + ":" + st.pane, h;
@@ -4649,7 +4680,9 @@ function renderRobot(){
   if (!n) { view.innerHTML = robotList(d); return; }
   var b = BOTS[n];
   h = '<button class="back" data-bot="0" aria-label="Yopish">✕</button>' + hero(d, n) + '<div class="panel">' + panelTabs(n);
-  if (st.pane === "stats") {
+  if (st.pane === "chat") {
+    h += chatPane(n);
+  } else if (st.pane === "stats") {
     h += statsPane(n);
   } else if (st.pane === "trades") {
     h += tradesPane(n);
@@ -4749,10 +4782,12 @@ function render(){
 }
 
 document.addEventListener("click", function(e){
-  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry],[data-reg],[data-ea],[data-broker],[data-on],[data-off],[data-edit],[data-son],[data-soff],[data-bot],[data-pane],[data-tf],[data-sig],[data-live],[data-z],[data-mode],[data-period],[data-lot],[data-ro]");
+  var t = e.target.closest("[data-tab],[data-buy],[data-code],[data-years],[data-pdf],[data-copy],[data-close],[data-retry],[data-reg],[data-ea],[data-broker],[data-on],[data-off],[data-edit],[data-son],[data-soff],[data-bot],[data-pane],[data-tf],[data-sig],[data-live],[data-z],[data-mode],[data-period],[data-lot],[data-ro],[data-ask],[data-send]");
   if (!t) { return; }
   if (t.hasAttribute("data-tab")) { setTab(t.getAttribute("data-tab")); }
-  else if (t.hasAttribute("data-bot")) { var to = parseInt(t.getAttribute("data-bot"), 10); st.pane = t.getAttribute("data-go") || "trades"; st.bot = to; renderRobot(); window.scrollTo(0, 0); if (to) { loadStats(); } }
+  else if (t.hasAttribute("data-ask")) { sendChat(t.getAttribute("data-ask")); }
+  else if (t.hasAttribute("data-send")) { sendChat(st.draft); }
+  else if (t.hasAttribute("data-bot")) { var to = parseInt(t.getAttribute("data-bot"), 10); st.pane = t.getAttribute("data-go") || "chat"; st.bot = to; renderRobot(); window.scrollTo(0, 0); if (to) { loadStats(); } }
   else if (t.hasAttribute("data-ro")) { st.ro = !st.ro; try { localStorage.setItem("ro", st.ro ? "1" : "0"); } catch (err) {} redraw(); }
   else if (t.hasAttribute("data-lot")) {
     // 0.1 gacha 0.01 dan, 1 gacha 0.1 dan, undan keyin 1 dan
@@ -5204,6 +5239,38 @@ async def api_robot_stats(request):
     if data is None:
         return _api_json({"ok": True, "connected": True, "failed": True})
     return _api_json({"ok": True, "connected": True, **data})
+
+
+async def _chat_ai(prompt: str) -> str | None:
+    return await _run_gemini(prompt, temperature=0.3)
+
+
+async def api_robot_chat(request):
+    user = await _api_user(request)
+    if not user:
+        return _api_json({"ok": False, "error": "Telegram orqali oching"}, 401)
+    uid = int(user["id"])
+    body = await _api_body(request)
+    robot = {"1": 1, "2": 2, "3": 3, "4": 4}.get(str(body.get("bot")))
+    text = str(body.get("text", "")).strip()[:500]
+    if not robot or not text:
+        return _api_json({"ok": False, "error": "Xabar yozing"}, 400)
+    wait_s = cooldown_left(uid, 5)
+    if wait_s:
+        return _api_json({"ok": False, "error": f"{wait_s} soniyadan keyin qayta yozing"}, 429)
+    reply, kind = await robot_chat.answer(DB_NAME, uid, robot, text, _chat_ai)
+    if kind in ("muammo", "shikoyat"):
+        icon = "🔴 Shikoyat" if kind == "shikoyat" else "🟠 Muammo"
+        who = html.escape(str(user.get("first_name") or uid))
+        # "ID 123" tufayli admin shu xabarga reply qilsa, javob mijozga boradi
+        note = (f"{icon} · {robot_chat.FACTS[robot][0]} · {who} · ID <code>{uid}</code>\n\n{html.escape(text)}"
+                f"\n\n<i>Robot javobi:</i> {html.escape(reply[:700])}")
+        for admin_id in ADMIN_IDS:
+            try:
+                await bot.send_message(admin_id, note, parse_mode="HTML")
+            except Exception as e:
+                log.warning("Shikoyat adminga yetmadi: %s", type(e).__name__)
+    return _api_json({"ok": True, "answer": reply})
 
 
 async def api_send_pdf(request):
@@ -6699,6 +6766,7 @@ async def start_web() -> web.AppRunner:
     app.router.add_get("/api/price", api_price)
     app.router.add_post("/api/robot", api_robot)
     app.router.add_post("/api/robot/stats", api_robot_stats)
+    app.router.add_post("/api/robot/chat", api_robot_chat)
     app.router.add_post("/api/mt5/register", api_mt5_register)
     app.router.add_post("/api/mt5/file", api_mt5_file)
     app.router.add_get("/api/mt5/signal", api_mt5_signal)
@@ -6721,6 +6789,7 @@ async def main():
     await init_db()
     await mt5_cloud.init(DB_NAME)
     await mt5_scalp.init(DB_NAME)
+    await robot_chat.init(DB_NAME)
     await news_demo.init(DB_NAME)
     await channels.init(DB_NAME)
     await shadow.init(
