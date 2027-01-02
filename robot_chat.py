@@ -45,6 +45,53 @@ HELLO = {
        "Faqat demo hisobda ishlayman. Nima qiziqtiryapti?",
 }
 
+# qo‘ng‘iroq paytidagi tayyor gaplar
+PHRASES = {
+    "open": "Assalomu alaykum. Eshitaman, qanday savolingiz bor?",
+    "wake": "Shu yerdaman. Qanday savolingiz bor?",
+    "bye": "Yaxshi. Yana savol tug‘ilsa, ey ai deng, shu yerda bo‘laman.",
+    "end": "Yaxshi, suhbatni tugataman. Xayr, salomat bo‘ling.",
+}
+MORE = " Yana savolingiz bormi?"
+_WAKE = re.compile(r"\b(?:(?:ey|hey|эй)[\s,-]*)?(?:ai|a\.i\.?|ay|аи|ай|эйай|eyay|aurum|аурум|volt|вольт|nitro|нитро)(?!\w)", re.I)
+
+
+def intent(heard: str, standby: bool) -> tuple[str, str]:
+    """('ignore' | 'wake' | 'bye' | 'end' | 'ask', savol matni). Kutish holatida faqat chaqirilsa yoki tugatish aytilsa javob beriladi."""
+    text = heard.strip()
+    if not re.search(r"\w", text):
+        return "ignore", ""
+    said = re.sub(r"[‘’'ʻʼ`]", "", _WAKE.sub(" ", text).lower()).strip(" ,.!?-")
+    if len(said.split()) <= 4 and re.match(r"(suhbat|qongiroq|суҳбат|сухбат|қўнғироқ)(ни)?(ni)? ?(tugat|yakunla|тугат|якунла)", said):
+        return "end", text
+    woke = _WAKE.search(text)
+    rest = _WAKE.sub(" ", text).strip(" ,.!?-")
+    if standby and not woke:
+        return "ignore", ""
+    if woke and len(rest.split()) < 2:
+        return "wake", ""
+    low = re.sub(r"[‘’'ʻʼ`]", "", text.lower()).strip(" .!")
+    if (len(low.split()) <= 4 and re.match(r"(yoq|йўқ|йук|нет|boldi|бўлди|булди|rahmat|раҳмат|рахмат|xayr|хайр)\b", low)) \
+            or re.search(r"savol(im)? yoq|савол(им)? й[ўу]қ", low):
+        return "bye", text
+    return "ask", rest if woke else text
+
+
+TRANSCRIBE = ("Audio yozuvdagi nutqni so‘zma-so‘z yozib bering. O‘zbekcha bo‘lsa lotin alifbosida, ruscha bo‘lsa kirillda. "
+              "Faqat aytilgan so‘zlar, tarjima va izohsiz. Yordamchini chaqirishsa ('ey ai') AI deb yozing. "
+              "Aniq nutq bo‘lmasa faqat - belgisini qaytaring.")
+_phrase_audio: dict[str, bytes] = {}
+
+
+async def phrase_voice(key: str) -> bytes | None:
+    if key not in _phrase_audio:
+        audio = await voice(PHRASES[key])
+        if not audio:
+            return None
+        _phrase_audio[key] = audio
+    return _phrase_audio[key]
+
+
 # o‘zbek kirill matnini ovoz o‘qiy olmaydi, shuning uchun lotinga o‘giriladi
 _LATIN = dict(zip("абвгдежзийклмнопрстуфхэўқғҳъыь",
                   "a b v g d e j z i y k l m n o p r s t u f x e o‘ q g‘ h ’ i".split() + [""]))
